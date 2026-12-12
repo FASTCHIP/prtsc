@@ -1,0 +1,45 @@
+Name:           prtsc
+Version:        0.1.3
+Release:        1%{?dist}
+Summary:        Offline screenshot and annotation tool
+
+License:        MIT
+URL:            https://github.com/FASTCHIP/prtsc
+Requires:       zenity
+Recommends:     cups-client
+Provides:       lightshot-rs = %{version}-%{release}
+Obsoletes:      lightshot-rs < 0.1.2
+Source0:        %{name}-%{version}.tar.gz
+
+%description
+prtsc is a local screenshot tool for X11.
+Region and fullscreen capture, annotation editor (pen, line, arrow,
+rectangle, marker, text, circle, blur), save / copy / print, tray icon,
+global hotkeys, 51 sets of toolbar labels, autostart option.
+
+%prep
+%setup -q
+
+%build
+cargo build --release --locked --offline
+
+%install
+install -Dm755 target/release/%{name} %{buildroot}%{_bindir}/%{name}
+install -Dm644 assets/app_icon.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/%{name}.png
+install -Dm644 packaging/%{name}.desktop %{buildroot}%{_datadir}/applications/%{name}.desktop
+
+%files
+%license LICENSE THIRD-PARTY-NOTICES.txt
+%{_bindir}/%{name}
+%{_datadir}/icons/hicolor/256x256/apps/%{name}.png
+%{_datadir}/applications/%{name}.desktop
+
+%changelog
+* Sun Dec 13 2026 FASTCHIP - 0.1.3-1
+- New capture icon, standalone language resources and bundled notices.
+* Sun Dec 13 2026 FASTCHIP - 0.1.2-1
+- Rename application, launcher, tray and package to prtsc.
+* Sun Dec 13 2026 Lightshot RS - 0.1.1-1
+- Fix X11 screen format, add tray and shortcuts, update editor.
+* Sat Dec 12 2026 FASTCHIP - 0.1.0-1
+- Initial RPM package for RED OS 8

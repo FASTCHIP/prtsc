@@ -1,0 +1,39 @@
+# Build output and installers
+/target/
+/dist/
+/installer/*.exe
+/installer/Output/
+*.rpm
+*.pdb
+*.zip
+*.tar.gz
+*.tar.zst
+
+# Local screenshots, runtime state and investigations
+/*.png
+/*.jpg
+/*.bmp
+/audit/
+/assets/png/
+/config.toml
+/selection.toml
+*.log
+*.tmp
+*.lockfile
+*.dmp
+*.bak
+*.swp
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+
+# Editors and OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+__pycache__/
+*.pyc

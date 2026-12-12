@@ -1,0 +1,24 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=prtsc
+GenericName=Screenshot
+Comment=Offline screenshot tool with editor
+Exec=prtsc
+Icon=prtsc
+Terminal=false
+StartupNotify=false
+Categories=Graphics;
+GenericName[ru]=Снимок экрана
+Comment[ru]=Выделение области, разметка и сохранение снимков
+Actions=Capture;Options;
+
+[Desktop Action Capture]
+Name=Capture area
+Name[ru]=Выделить область
+Exec=prtsc --shot
+
+[Desktop Action Options]
+Name=Settings
+Name[ru]=Настройки
+Exec=prtsc options
