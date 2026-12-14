@@ -18,6 +18,50 @@ fn wide(s: &str) -> Vec<u16> {
 const CALLBACK: u32 = WM_APP + 10;
 const ACTION: u32 = WM_APP + 11;
 const RESTORE: u32 = WM_APP + 12;
+const NOTICE: u32 = WM_APP + 13;
+const TRAY_TITLE: &str = concat!("prtsc.Tray.", env!("CARGO_PKG_VERSION"));
+
+// No strings/pointers are accepted from other processes, only known event IDs.
+pub fn post_notice(notice: crate::desktop::Notice) {
+    unsafe {
+        let h = FindWindowW(wide("prtsc.Tray").as_ptr(), wide(TRAY_TITLE).as_ptr());
+        if !h.is_null() {
+            PostMessageW(h, NOTICE, notice as usize, 0);
+        }
+    }
+}
+fn balloon(h: HWND, loc: &Locale, notice: crate::desktop::Notice) {
+    use crate::desktop::Notice;
+    use windows_sys::Win32::UI::Shell::{
+        NIF_INFO, NIIF_INFO, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING,
+    };
+    let style = match notice {
+        Notice::Failed | Notice::CopyFailed | Notice::FolderFailed | Notice::ShortcutBusy => {
+            NIIF_WARNING
+        }
+        _ => NIIF_INFO,
+    };
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: h,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: style | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME,
+        ..unsafe { std::mem::zeroed() }
+    };
+    for (field, text) in [
+        (&mut data.szInfoTitle[..], "prtsc"),
+        (&mut data.szInfo[..], notice.text(loc)),
+    ] {
+        let max = field.len() - 1;
+        for (dst, unit) in field.iter_mut().take(max).zip(text.encode_utf16()) {
+            *dst = unit;
+        }
+    }
+    unsafe {
+        Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
+}
 static TASKBAR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
     if msg == CALLBACK {
@@ -104,15 +148,21 @@ fn menu(h: HWND, l: &Locale) -> i32 {
         if menu.is_null() {
             return 0;
         }
-        for (id, key) in [
-            (1, "screenshot_app.take_screenshot"),
-            (4, "screenshot_app.options"),
-            (5, "screenshot_app.exit"),
+        for (id, text) in [
+            (1, l.t("screenshot_app.take_screenshot")),
+            (
+                7,
+                l.tr("Открыть папку снимков", "Open screenshot folder")
+                    .to_owned(),
+            ),
+            (4, l.t("screenshot_app.options")),
+            (6, crate::about::title(l).to_owned()),
+            (5, l.t("screenshot_app.exit")),
         ] {
             if id == 5 {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             }
-            AppendMenuW(menu, MF_STRING, id, wide(&l.t(key)).as_ptr());
+            AppendMenuW(menu, MF_STRING, id, wide(&text).as_ptr());
         }
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -152,7 +202,7 @@ pub fn run(cfg: Config, mut loc: Locale) -> Result<(), String> {
         let h = CreateWindowExW(
             0,
             class.as_ptr(),
-            class.as_ptr(),
+            wide(TRAY_TITLE).as_ptr(),
             0,
             0,
             0,
@@ -194,6 +244,10 @@ pub fn run(cfg: Config, mut loc: Locale) -> Result<(), String> {
             DestroyWindow(h);
             return Err("Tray icon registration failed".into());
         }
+        let mut last_mask = GetWindowLongPtrW(h, GWLP_USERDATA);
+        if last_mask != 0 && cfg.general.system_notifications {
+            balloon(h, &loc, crate::desktop::Notice::ShortcutBusy);
+        }
         let mut children = Children::default();
         let mut msg = std::mem::zeroed();
         if SetTimer(h, 1, 750, None) == 0 {
@@ -218,6 +272,11 @@ pub fn run(cfg: Config, mut loc: Locale) -> Result<(), String> {
                         }
                         configure(h, &c, &mut nid, &loc);
                         Shell_NotifyIconW(NIM_MODIFY, &nid);
+                        let mask = GetWindowLongPtrW(h, GWLP_USERDATA);
+                        if mask != 0 && mask != last_mask && c.general.system_notifications {
+                            balloon(h, &loc, crate::desktop::Notice::ShortcutBusy);
+                        }
+                        last_mask = mask;
                     }
                     continue;
                 }
@@ -232,6 +291,12 @@ pub fn run(cfg: Config, mut loc: Locale) -> Result<(), String> {
                     WM_RBUTTONUP | WM_CONTEXTMENU => menu(h, &loc),
                     _ => 0,
                 },
+                NOTICE => {
+                    if let Some(notice) = crate::desktop::Notice::from_code(msg.wParam) {
+                        balloon(h, &loc, notice);
+                    }
+                    continue;
+                }
                 RESTORE => {
                     Shell_NotifyIconW(NIM_ADD, &nid);
                     continue;
@@ -245,8 +310,9 @@ pub fn run(cfg: Config, mut loc: Locale) -> Result<(), String> {
             if id == 5 {
                 break Ok(());
             }
-            if (1..=4).contains(&id) {
-                if let Err(e) = children.launch(id as usize - 1) {
+            if (1..=4).contains(&id) || (6..=7).contains(&id) {
+                let slot = if id >= 6 { id - 2 } else { id - 1 };
+                if let Err(e) = children.launch(slot as usize) {
                     eprintln!("{e}");
                 }
             }

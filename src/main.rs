@@ -2,13 +2,16 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod ui;
 
+mod about;
 mod actions;
 mod app;
 mod capture;
 mod config;
+mod desktop;
 mod editor;
 mod i18n;
 mod options;
+mod save_as;
 mod single_instance;
 mod tray;
 
@@ -58,6 +61,10 @@ enum Cmd {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     ClipboardOwner,
+    /// Display local application information
+    About,
+    /// Open the configured screenshot directory
+    OpenFolder,
     /// Options window
     Options,
     /// Run the tray app (default when no args); holds the single-instance lock
@@ -93,9 +100,18 @@ fn main() -> ExitCode {
         .or_else(|| i18n::Locale::load("en"))
         .expect("embedded en");
     if cli.fullscreen || cli.copy_fullscreen {
+        use desktop::Notice;
+        let mut notice = if cli.copy_fullscreen {
+            Notice::Copied
+        } else {
+            Notice::saved(cfg.general.auto_copy)
+        };
         let cap = match capture::capture(cfg.general.capture_cursor) {
             Ok(c) => c,
-            Err(e) => return finish(Err(e)),
+            Err(e) => {
+                desktop::notify(&cfg, &locale, Notice::Failed);
+                return finish(Err(e));
+            }
         };
         let (virt, rgba) = cap.composite();
         let res = if cli.copy_fullscreen {
@@ -107,11 +123,18 @@ fn main() -> ExitCode {
                 .and_then(|p| {
                     eprintln!("saved: {}", p.display());
                     if cfg.general.auto_copy {
-                        actions::copy_to_clipboard(&rgba, virt.width, virt.height)?;
+                        if let Err(e) = actions::copy_to_clipboard(&rgba, virt.width, virt.height) {
+                            notice = Notice::CopyFailed;
+                            return Err(e);
+                        }
                     }
                     Ok(())
                 })
         };
+        if res.is_err() && notice != Notice::CopyFailed {
+            notice = Notice::Failed;
+        }
+        desktop::notify(&cfg, &locale, notice);
         return match res {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -217,6 +240,14 @@ fn main() -> ExitCode {
             println!("{}", toml::to_string_pretty(&cfg).unwrap());
             ExitCode::SUCCESS
         }
+        Some(Cmd::OpenFolder) => {
+            let result = desktop::open_folder(&actions::default_save_dir(&cfg));
+            if result.is_err() {
+                desktop::notify(&cfg, &locale, desktop::Notice::FolderFailed);
+            }
+            finish(result.map_err(|e| e.to_string()))
+        }
+        Some(Cmd::About) => finish(about::run(cfg, locale)),
         Some(Cmd::Options) => finish(options::run(cfg, locale)),
         Some(Cmd::Tray { hold }) => finish(tray_mode(hold, cfg, locale)),
         None => finish(tray_mode(0, cfg, locale)),

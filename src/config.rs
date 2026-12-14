@@ -13,8 +13,12 @@ pub struct General {
     pub auto_copy: bool,
     pub theme: Theme,
     pub text_percent: u16,
+    /// Close the editor after a successful export (default on; errors keep it open).
     pub auto_close: bool,
+    /// What the quick-save commands (`Ctrl+S`, the toolbar button) do.
+    pub save_mode: SaveMode,
     pub show_bubbles: bool,
+    pub system_notifications: bool,
     pub capture_cursor: bool,
     pub keep_selection: bool,
     pub last_saved_dir: String,
@@ -27,8 +31,10 @@ impl Default for General {
             auto_copy: false,
             theme: Theme::System,
             text_percent: 100,
-            auto_close: false,
+            auto_close: true,
+            save_mode: SaveMode::Folder,
             show_bubbles: true,
+            system_notifications: true,
             capture_cursor: false,
             keep_selection: false,
             last_saved_dir: String::new(),
@@ -42,6 +48,19 @@ pub enum Theme {
     System,
     Light,
     Dark,
+}
+
+/// Where the quick-save path puts the file: silently into the screenshot folder
+/// (the pre-4d behaviour) or through the "Save as…" dialog on every save.
+///
+/// Serialized like [`Theme`] — `save_mode = "folder"` / `"ask"` — so an old
+/// profile without the key keeps the folder behaviour through
+/// `#[serde(default)]` on [`General`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SaveMode {
+    Folder,
+    Ask,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

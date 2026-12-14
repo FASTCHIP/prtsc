@@ -1,6 +1,6 @@
 //! One resizable, scrollable settings surface. Unsaved changes never affect the desktop.
 use crate::{
-    config::{Config, Hotkeys, Optimize, Theme},
+    config::{Config, Hotkeys, Optimize, SaveMode, Theme},
     i18n::Locale,
     tray, ui,
 };
@@ -15,6 +15,7 @@ struct OptionsApp {
     original_autostart: bool,
     locale: Locale,
     tab: usize,
+    logo: Option<egui::TextureHandle>,
     unavailable: Vec<String>,
     recording: Option<Recording>,
     error: Option<String>,
@@ -79,6 +80,7 @@ impl OptionsApp {
             cfg,
             locale,
             tab: 0,
+            logo: None,
             recording: None,
             error: None,
         }
@@ -151,6 +153,17 @@ impl OptionsApp {
                 "Close editor after export",
             ),
         );
+        u.checkbox(
+            &mut g.system_notifications,
+            l.tr(
+                "Системные уведомления о снимках",
+                "Desktop notifications for screenshots",
+            ),
+        )
+        .on_hover_text(l.tr(
+            "На Windows нужен запущенный трей. Имя и путь к файлу не передаются.",
+            "Requires the tray on Windows. No file names or paths are sent.",
+        ));
         u.add_enabled_ui(!g.auto_close, |u| {
             u.checkbox(
                 &mut g.show_bubbles,
@@ -215,6 +228,21 @@ impl OptionsApp {
             }
             if u.button(l.tr("По умолчанию", "Default folder")).clicked() {
                 path.clear();
+            }
+        });
+        u.horizontal_wrapped(|u| {
+            u.label(l.tr("Способ сохранения", "Save behaviour"));
+            for (mode, txt) in [
+                (
+                    SaveMode::Folder,
+                    l.tr("Сразу в папку снимков", "Straight to the folder"),
+                ),
+                (
+                    SaveMode::Ask,
+                    l.tr("Спрашивать имя и папку", "Ask for a name and folder"),
+                ),
+            ] {
+                u.selectable_value(&mut self.cfg.general.save_mode, mode, txt);
             }
         });
         u.add_space(6.);
@@ -354,7 +382,7 @@ impl OptionsApp {
                     self.recording = Some(Recording { index, _guard: f });
                     self.error = None;
                 }
-                Err(e) => self.error = Some(e.to_string()),
+                Err(e) => self.error = Some(self.locale.error_text(&e.to_string())),
             }
         }
     }
@@ -394,13 +422,16 @@ impl OptionsApp {
             )
             .show(ctx, |u| {
                 u.horizontal_wrapped(|u| {
-                    for (i, name) in ["general", "formats", "hotkeys"].iter().enumerate() {
-                        if u.selectable_label(
-                            self.tab == i,
-                            l.t(&format!("screenshot_app.options.{name}")),
-                        )
-                        .clicked()
-                        {
+                    for (i, label) in [
+                        l.t("screenshot_app.options.general"),
+                        l.t("screenshot_app.options.formats"),
+                        l.t("screenshot_app.options.hotkeys"),
+                        crate::about::title(l).to_owned(),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if u.selectable_label(self.tab == i, label).clicked() {
                             self.tab = i;
                             self.recording = None;
                             self.error = None;
@@ -473,7 +504,11 @@ impl OptionsApp {
                     .show(u, |u| match self.tab {
                         0 => self.general(u),
                         1 => self.formats(u),
-                        _ => self.shortcuts(u),
+                        2 => self.shortcuts(u),
+                        _ => {
+                            let logo = self.logo.get_or_insert_with(|| crate::about::logo(ctx));
+                            crate::about::contents(u, &self.locale, logo);
+                        }
                     });
             });
         if before.0 != self.cfg.general.theme || before.1 != self.cfg.general.text_percent {

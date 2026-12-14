@@ -10,6 +10,8 @@ mod platform;
 #[cfg(target_os = "linux")]
 #[path = "tray_linux.rs"]
 mod platform;
+#[cfg(windows)]
+pub use platform::post_notice;
 pub use platform::{run, set_autostart, unavailable};
 
 pub fn parse_hotkey(s: &str) -> Option<(u32, u32)> {
@@ -114,10 +116,17 @@ struct Children {
     failure_mask: u8,
     capture: Option<Child>,
     options: Option<Child>,
+    about: Option<Child>,
+    folder: Option<Child>,
 }
 impl Children {
     fn reap(&mut self) {
-        for c in [&mut self.capture, &mut self.options] {
+        for c in [
+            &mut self.capture,
+            &mut self.options,
+            &mut self.about,
+            &mut self.folder,
+        ] {
             if let Some(child) = c {
                 match child.try_wait() {
                     Ok(Some(code)) => {
@@ -137,14 +146,22 @@ impl Children {
     }
     fn launch(&mut self, id: usize) -> io::Result<()> {
         self.reap();
-        let arg = ["--shot", "--fullscreen", "--copy-fullscreen", "options"][id];
-        if id != 3 && self.options.is_some() && record_lock().is_err() {
+        let arg = [
+            "--shot",
+            "--fullscreen",
+            "--copy-fullscreen",
+            "options",
+            "about",
+            "open-folder",
+        ][id];
+        if id < 3 && self.options.is_some() && record_lock().is_err() {
             return Ok(());
         }
-        let slot = if id == 3 {
-            &mut self.options
-        } else {
-            &mut self.capture
+        let slot = match id {
+            3 => &mut self.options,
+            4 => &mut self.about,
+            5 => &mut self.folder,
+            _ => &mut self.capture,
         };
         if slot.is_none() {
             let mut command = Command::new(std::env::current_exe()?);

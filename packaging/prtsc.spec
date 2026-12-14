@@ -1,11 +1,13 @@
 Name:           prtsc
-Version:        0.1.3
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Offline screenshot and annotation tool
 
 License:        MIT
 URL:            https://github.com/FASTCHIP/prtsc
 Requires:       zenity
+Requires:       xdg-utils
+Requires:       libnotify
 Recommends:     cups-client
 Provides:       lightshot-rs = %{version}-%{release}
 Obsoletes:      lightshot-rs < 0.1.2
@@ -35,6 +37,12 @@ install -Dm644 packaging/%{name}.desktop %{buildroot}%{_datadir}/applications/%{
 %{_datadir}/applications/%{name}.desktop
 
 %changelog
+* Sun Dec 13 2026 FASTCHIP - 0.2.0-1
+- Pixelate tool (X) and numbered markers (N); selectable thickness, size and colour.
+- Pick, drag, restyle, retext and delete annotations; redo on Ctrl+Y and Ctrl+Shift+Z.
+- New [general] auto_close and save_mode settings.
+* Sun Dec 13 2026 FASTCHIP - 0.1.4-1
+- Save As, local folder access, desktop notifications and About dialog.
 * Sun Dec 13 2026 FASTCHIP - 0.1.3-1
 - New capture icon, standalone language resources and bundled notices.
 * Sun Dec 13 2026 FASTCHIP - 0.1.2-1

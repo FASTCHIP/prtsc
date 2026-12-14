@@ -59,6 +59,29 @@ impl Locale {
             en
         }
     }
+
+    /// Russian wording for the backend messages a user can actually see in the
+    /// editor status line. Anything not in this table keeps its original text:
+    /// OS wording ("Permission denied (os error 5)") is informative even in a
+    /// Russian UI, and inventing a translation for it would hide the detail.
+    pub fn error_text(&self, message: &str) -> String {
+        if self.code() != "ru" {
+            return message.to_owned();
+        }
+        match message {
+            "Clipboard unavailable" => "буфер обмена недоступен",
+            "No X selection owner" => "буфер обмена недоступен: нет владельца выделения",
+            "Invalid local folder" => "недопустимая папка",
+            "Not a folder" => "это не папка",
+            "Expected an absolute local folder" => "нужна абсолютная папка на этом компьютере",
+            "Unsupported image format" => "формат изображения не поддерживается",
+            "Expected a regular file" => "ожидался обычный файл",
+            "no unique filename" => "не удалось подобрать свободное имя файла",
+            "invalid RGBA dimensions" => "неверные размеры изображения",
+            other => return other.to_owned(),
+        }
+        .to_owned()
+    }
 }
 fn language(value: &str) -> Option<&'static str> {
     let code = value.split(['.', '@']).next()?.replace('_', "-");
@@ -117,4 +140,34 @@ fn labels_have_unique_keys_and_complete_rows() {
         assert!(codes.insert(cells[0].to_ascii_lowercase()));
     }
     assert!(codes.contains("en") && codes.contains("ru"));
+}
+
+#[test]
+fn error_text_speaks_russian_only_for_known_backend_messages() {
+    let ru = Locale::load("ru").unwrap();
+    let en = Locale::load("en").unwrap();
+    // Known backend failures get Russian wording in a Russian UI.
+    assert_eq!(ru.error_text("Invalid local folder"), "недопустимая папка");
+    assert_eq!(
+        ru.error_text("Clipboard unavailable"),
+        "буфер обмена недоступен"
+    );
+    assert_eq!(
+        ru.error_text("No X selection owner"),
+        "буфер обмена недоступен: нет владельца выделения"
+    );
+    // OS wording keeps its detail instead of becoming a guessed translation.
+    let os = "Permission denied (os error 5)";
+    assert_eq!(ru.error_text(os), os);
+    assert_eq!(ru.error_text("ShellExecuteW: 2"), "ShellExecuteW: 2");
+    assert_eq!(
+        ru.error_text("lp: exit status 1 boom"),
+        "lp: exit status 1 boom"
+    );
+    // English UI is untouched.
+    assert_eq!(
+        en.error_text("Invalid local folder"),
+        "Invalid local folder"
+    );
+    assert_eq!(en.error_text(os), os);
 }

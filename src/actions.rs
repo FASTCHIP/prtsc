@@ -167,6 +167,57 @@ pub fn acceptable_dir(path: &Path) -> bool {
     let value = path.as_os_str().to_string_lossy();
     path.is_absolute() && !value.starts_with("//") && !value.starts_with(r"\\") && !path.is_file()
 }
+/// Named export is independent from quick-save defaults. Never truncate an existing image
+/// during encoding. New destinations use create_new to catch races with other writers.
+pub fn save_named(
+    path: &Path,
+    replace: bool,
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    cfg: &Config,
+) -> io::Result<PathBuf> {
+    let Some(dir) = path.parent().filter(|d| acceptable_dir(d)) else {
+        return Err(io::Error::other("Invalid local folder"));
+    };
+    let mut export = cfg.clone();
+    export.formats.format = match path
+        .extension()
+        .and_then(|v| v.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png") => "png",
+        Some("jpg" | "jpeg") => "jpeg",
+        Some("bmp") => "bmp",
+        _ => return Err(io::Error::other("Unsupported image format")),
+    }
+    .into();
+    check(rgba, w, h)?;
+    if replace {
+        if !std::fs::symlink_metadata(path)?.is_file() {
+            return Err(io::Error::other("Expected a regular file"));
+        }
+        let mut bytes = Vec::new();
+        encode(&mut bytes, rgba, w, h, &export)?;
+        crate::config::atomic_write(path, &bytes)?;
+    } else {
+        std::fs::create_dir_all(dir)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts.open(path)?;
+        if let Err(e) = encode(io::BufWriter::new(file), rgba, w, h, &export) {
+            let _ = std::fs::remove_file(path);
+            return Err(e);
+        }
+    }
+    Ok(path.to_owned())
+}
 pub fn save_crop(rgba: &[u8], w: u32, h: u32, cfg: &Config) -> io::Result<PathBuf> {
     let dir = default_save_dir(cfg);
     if !acceptable_dir(&dir) {
@@ -333,6 +384,36 @@ mod tests {
         assert_ne!(p, q);
         assert_eq!(image::open(p).unwrap().to_rgba8().as_raw(), &[1, 2, 3, 255]);
         assert_eq!(image::open(q).unwrap().to_rgba8().as_raw(), &[5, 6, 7, 255]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn named_exports_do_not_clobber_or_change_defaults() {
+        let dir = std::env::temp_dir().join(format!("prtsc-export-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let cfg = Config::default();
+        for (ext, fmt) in [
+            ("png", image::ImageFormat::Png),
+            ("jpg", image::ImageFormat::Jpeg),
+            ("bmp", image::ImageFormat::Bmp),
+        ] {
+            let path = dir.join(format!("Пример 1.{ext}"));
+            let save = |replace, pixels: &[u8]| save_named(&path, replace, pixels, 1, 1, &cfg);
+            let read = || std::fs::read(&path).unwrap();
+            let before = b"keep";
+            std::fs::write(&path, before).unwrap();
+            assert_eq!(
+                save(false, &[23; 4]).unwrap_err().kind(),
+                io::ErrorKind::AlreadyExists
+            );
+            assert!(save(true, &[]).is_err());
+            assert_eq!(read(), before);
+            save(true, &[11; 4]).unwrap();
+            assert_eq!(image::guess_format(&read()).unwrap(), fmt);
+            std::fs::remove_file(&path).unwrap();
+            save(false, &[77; 4]).unwrap();
+            assert_eq!(image::guess_format(&read()).unwrap(), fmt);
+            assert_eq!(cfg.formats.format, "png");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
