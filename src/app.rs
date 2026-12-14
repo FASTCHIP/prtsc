@@ -1395,7 +1395,8 @@ impl App {
                         ui.painter()
                             .circle_stroke(pos, 12., Stroke::new(2_f32, ACCENT));
                     }
-                    if resp.on_hover_text(label).clicked() {
+                    ui::toolbar_hint(&resp, &label);
+                    if resp.clicked() {
                         self.choose_color(*c, ui.ctx());
                     }
                 }
@@ -1521,7 +1522,8 @@ impl App {
                     Stroke::new(swatch_width(px, self.scale), ink),
                 );
             }
-            if resp.on_hover_text(&label).clicked() {
+            ui::toolbar_hint(&resp, &label);
+            if resp.clicked() {
                 clicked = Some(if text {
                     Cmd::TextSize(i as u32)
                 } else {

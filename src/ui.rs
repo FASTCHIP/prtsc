@@ -163,6 +163,68 @@ pub const SELECT: C = C::from_rgb(20, 73, 101);
 /// Backing strip of the style selector row inside the toolbar.
 pub const STYLE: C = C::from_rgb(21, 25, 33);
 
+// Anchor to the button, not the moving pointer. Paint only: the hint must
+// never consume a click or cause hover to flicker when it covers another row.
+pub fn toolbar_hint(resp: &egui::Response, text: &str) {
+    if !resp.hovered() || text.is_empty() {
+        return;
+    }
+    let ctx = &resp.ctx;
+    let delay = ctx.style().interaction.tooltip_delay;
+    let (down, elapsed) = ctx.input(|i| {
+        (
+            i.pointer.any_down(),
+            i.pointer
+                .time_since_last_movement()
+                .min(i.pointer.time_since_last_click()),
+        )
+    });
+    if down {
+        return;
+    }
+    if elapsed < delay {
+        ctx.request_repaint_after_secs(delay - elapsed);
+        return;
+    }
+    let screen = ctx.screen_rect().shrink(4.0);
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        resp.id.with("hint"),
+    ));
+    let pad = vec2(9., 5.);
+    let font = egui::TextStyle::Body.resolve(&ctx.style());
+    let layout = |width: f32| {
+        painter.layout(
+            text.to_owned(),
+            font.clone(),
+            GLYPH,
+            (width - 2. * pad.x).clamp(1., 360.),
+        )
+    };
+    let mut galley = layout(screen.width());
+    let button = resp.rect;
+    let gap = 12.;
+    let mut size = galley.size() + 2. * pad;
+    let mut origin = pos2(button.center().x - size.x / 2., button.top() - gap - size.y);
+    if origin.y < screen.top() {
+        let left = button.left() - screen.left();
+        let right = screen.right() - button.right();
+        galley = layout(left.max(right) - gap);
+        size = galley.size() + 2. * pad;
+        origin.x = if right >= left {
+            button.right() + gap
+        } else {
+            button.left() - gap - size.x
+        };
+        origin.y = button.center().y - size.y / 2.;
+    }
+    let origin = origin.min(screen.max - size).max(screen.min);
+    let rect = Rect::from_min_size(origin, size);
+    painter.rect_filled(rect, 5., PANEL);
+    painter.rect_stroke(rect, 5., Stroke::new(1_f32, ACCENT), StrokeKind::Inside);
+    painter.galley(origin + pad, galley, GLYPH);
+}
+
 pub fn button(
     ui: &mut egui::Ui,
     r: Rect,
@@ -387,7 +449,8 @@ pub fn button(
     if hot {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    resp.on_hover_text(tip).clicked() && enabled
+    toolbar_hint(&resp, tip);
+    resp.clicked() && enabled
 }
 
 /// Smallest usable width of one selector cell; below this the whole row is
@@ -515,6 +578,53 @@ mod tests {
             }
         };
         0.2126 * v(c.r()) + 0.7152 * v(c.g()) + 0.0722 * v(c.b())
+    }
+
+    #[test]
+    fn toolbar_hint_avoids_button_and_stays_on_screen() {
+        let ctx = egui::Context::default();
+        let tip = "Сохранить как… (Ctrl+Shift+S)";
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(320., 200.));
+        for (i, (x, y)) in [(6., 152.), (278., 152.), (6., 6.), (278., 6.)]
+            .into_iter()
+            .enumerate()
+        {
+            let r = Rect::from_min_size(pos2(x, y), vec2(36., 34.));
+            for dt in [0., 1.] {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(3. * i as f64 + dt),
+                    ..Default::default()
+                };
+                if dt == 0. {
+                    input.events.push(egui::Event::PointerMoved(r.center()));
+                }
+                let output = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        assert!(!button(ui, r, Cmd::SaveAs, tip, false, GLYPH, true));
+                    });
+                });
+                let text = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == tip => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                });
+                if dt == 0. {
+                    assert!(text.is_none());
+                    continue;
+                }
+                let bounds = text.expect("visible hint after delay");
+                assert!(screen.contains_rect(bounds));
+                if y > 100. {
+                    assert!(bounds.bottom() < r.top());
+                } else if x < 100. {
+                    assert!(bounds.left() > r.right());
+                } else {
+                    assert!(bounds.right() < r.left());
+                }
+            }
+        }
     }
 
     #[test]
