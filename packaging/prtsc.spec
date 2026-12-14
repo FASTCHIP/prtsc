@@ -1,5 +1,5 @@
 Name:           prtsc
-Version:        0.2.2
+Version:        0.2.3
 Release:        1%{?dist}
 Summary:        Offline screenshot and annotation tool
 
@@ -8,7 +8,6 @@ URL:            https://github.com/FASTCHIP/prtsc
 Requires:       zenity
 Requires:       xdg-utils
 Requires:       libnotify
-Recommends:     cups-client
 Provides:       lightshot-rs = %{version}-%{release}
 Obsoletes:      lightshot-rs < 0.1.2
 Source0:        %{name}-%{version}.tar.gz
@@ -16,7 +15,7 @@ Source0:        %{name}-%{version}.tar.gz
 %description
 prtsc is a local screenshot tool for X11.
 Region and fullscreen capture, annotation editor (pen, line, arrow,
-rectangle, marker, text, circle, blur), save / copy / print, tray icon,
+rectangle, marker, text, circle, blur), save / copy, tray icon,
 global hotkeys, 51 sets of toolbar labels, autostart option.
 
 %prep
@@ -37,6 +36,8 @@ install -Dm644 packaging/%{name}.desktop %{buildroot}%{_datadir}/applications/%{
 %{_datadir}/applications/%{name}.desktop
 
 %changelog
+* Mon Dec 14 2026 FASTCHIP - 0.2.3-1
+- Remove printing and the editor folder button. Keep folder access in the tray.
 * Mon Dec 14 2026 FASTCHIP - 0.2.2-1
 - Keep the toolbar on the selected monitor near the bottom of a taller display.
 * Mon Dec 14 2026 FASTCHIP - 0.2.1-1

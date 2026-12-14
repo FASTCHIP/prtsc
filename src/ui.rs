@@ -118,9 +118,7 @@ pub enum Cmd {
     Redo,
     Save,
     SaveAs,
-    Folder,
     Copy,
-    Print,
     Close,
 }
 use Cmd::*;
@@ -133,7 +131,7 @@ impl Tool {
     }
 }
 
-pub const BUTTONS: [(Cmd, &str, &str); 20] = [
+pub const BUTTONS: [(Cmd, &str, &str); 18] = [
     (Use(Move), "", "V"),
     (Use(Pen), "edit_pencil", "P"),
     (Use(Line), "edit_line", "L"),
@@ -151,8 +149,6 @@ pub const BUTTONS: [(Cmd, &str, &str); 20] = [
     (Copy, "copy", "Ctrl+C"),
     (Save, "save", "Ctrl+S"),
     (SaveAs, "", "Ctrl+Shift+S"),
-    (Folder, "", "Ctrl+O"),
-    (Print, "print", "Ctrl+P"),
     (Close, "cancel", "Esc"),
 ];
 pub const SEPARATORS: [usize; 4] = [1, 11, 14, BUTTONS.len() - 1];
@@ -420,26 +416,6 @@ pub fn button(
             line(16., 8., 19., 11.);
             line(19., 11., 13., 17.);
             line(13., 17., 9., 18.);
-        }
-        Folder => {
-            line(2., 17., 2., 3.);
-            line(2., 3., 8., 3.);
-            line(8., 3., 10., 6.);
-            line(10., 6., 17., 6.);
-            line(17., 6., 17., 9.);
-            line(5., 9., 19., 9.);
-            line(19., 9., 16., 17.);
-            line(16., 17., 2., 17.);
-            line(2., 17., 5., 9.);
-        }
-        Print => {
-            rect(5., 2., 15., 7.);
-            line(2., 7., 18., 7.);
-            line(2., 7., 2., 14.);
-            line(18., 7., 18., 14.);
-            line(2., 14., 5., 14.);
-            line(18., 14., 15., 14.);
-            rect(5., 11., 15., 18.);
         }
         Close => {
             line(4., 4., 16., 16.);
@@ -768,15 +744,17 @@ mod tests {
         // and without the palette row.
         assert!(shown(300., 350., true), "300x350 with palette");
         assert!(shown(300., 350., false), "300x350 without palette");
-        // 134-171 px: three columns but seven rows, so 358 px of a 350 px
-        // screen would be needed as soon as the palette row is present.
-        assert!(!shown(150., 350., true), "150x350 with palette");
+        // 18 buttons in three columns: six rows. With palette, style and
+        // margins the minimum screen height is now 330 points.
+        assert!(shown(150., 350., true), "150x350 with palette");
+        assert!(shown(150., 330., true));
+        assert!(!shown(150., 329., true));
         assert!(shown(150., 350., false), "150x350 without palette");
         // 96-133 px: two columns, cells fall below 22 px.
         assert!(!shown(120., 500., false), "120x500 without palette");
         // A 300 px wide screen only 205 px tall cannot hold the taller panel.
         assert!(!shown(300., 205., true), "300x205 with palette");
-        // One row of twenty buttons always fits.
+        // All buttons fit in one row on a wide screen.
         assert!(shown(1280., 200., true), "1280x200 with palette");
         // Never invent a row that was not requested.
         let none = Bar::layout(

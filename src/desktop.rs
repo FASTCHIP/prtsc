@@ -7,8 +7,8 @@ use std::{io, path::Path};
 pub enum Notice {
     Saved = 1,
     Copied,
-    Printed,
-    SavedAndCopied,
+    // Code 3 is retired; keep tray message IDs stable across updates.
+    SavedAndCopied = 4,
     Failed,
     CopyFailed,
     FolderFailed,
@@ -30,7 +30,6 @@ impl Notice {
                 "Снимок скопирован в буфер обмена",
                 "Screenshot copied to the clipboard",
             ),
-            Self::Printed => l.tr("Снимок отправлен на печать", "Screenshot sent to print"),
             Self::SavedAndCopied => l.tr(
                 "Снимок сохранён и скопирован",
                 "Screenshot saved and copied",
@@ -54,7 +53,6 @@ impl Notice {
         [
             Self::Saved,
             Self::Copied,
-            Self::Printed,
             Self::SavedAndCopied,
             Self::Failed,
             Self::CopyFailed,
@@ -149,7 +147,6 @@ mod tests {
         for n in [
             Notice::Saved,
             Notice::Copied,
-            Notice::Printed,
             Notice::SavedAndCopied,
             Notice::Failed,
             Notice::CopyFailed,
@@ -160,6 +157,8 @@ mod tests {
             #[cfg(windows)]
             assert_eq!(Some(n), Notice::from_code(n as usize));
         }
+        #[cfg(windows)]
+        assert_eq!(None, Notice::from_code(3));
         #[cfg(windows)]
         assert_eq!(None, Notice::from_code(usize::MAX));
     }

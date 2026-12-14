@@ -1,4 +1,4 @@
-//! Offline actions: save / clipboard / print. No network anywhere.
+//! Offline actions: save / clipboard. No network anywhere.
 
 use crate::config::Config;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -291,82 +291,6 @@ pub fn own_clipboard() -> Result<(), Box<dyn std::error::Error>> {
     io::stdout().flush()?;
     while conn.get_selection_owner(atom)?.reply()?.owner == owner {
         std::thread::sleep(std::time::Duration::from_millis(500));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-pub fn print_image(rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
-    use std::process::{Command, Stdio};
-    let mut c = Command::new("lp")
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let written = encode(
-        c.stdin.take().ok_or("lp stdin")?,
-        rgba,
-        w,
-        h,
-        &Config::default(),
-    );
-    let res = c.wait_with_output().map_err(|e| e.to_string())?;
-    if !res.status.success() {
-        return Err(format!(
-            "lp: {} {}",
-            res.status,
-            String::from_utf8_lossy(&res.stderr)
-        ));
-    }
-    written.map_err(|e| e.to_string())
-}
-#[cfg(windows)]
-pub fn print_image(rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    // The print handler opens the file asynchronously. Keep only our recent jobs.
-    let dir = Config::config_dir().join("print-jobs");
-    if let Ok(items) = std::fs::read_dir(&dir) {
-        for entry in items.flatten() {
-            let n = entry.file_name();
-            let n = n.to_string_lossy();
-            if n.starts_with("job_screenshot_")
-                && n.ends_with(".png")
-                && entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|m| m.elapsed().ok())
-                    .is_some_and(|d| d.as_secs() > 86400)
-            {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-    let tmp = save_unique(
-        &dir,
-        &format!("job_{}", timestamp_name()),
-        rgba,
-        w,
-        h,
-        &Config::default(),
-    )
-    .map_err(|e| e.to_string())?;
-    let path: Vec<_> = tmp.as_os_str().encode_wide().chain([0]).collect();
-    let verb: Vec<_> = "print".encode_utf16().chain([0]).collect();
-    let status = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            verb.as_ptr(),
-            path.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1,
-        )
-    } as isize;
-    if status <= 32 {
-        let _ = std::fs::remove_file(tmp);
-        return Err(format!("ShellExecuteW: {status}"));
     }
     Ok(())
 }

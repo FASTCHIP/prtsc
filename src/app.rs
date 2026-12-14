@@ -645,17 +645,7 @@ impl App {
             // SPEC 4d: in "ask" mode the quick save takes the Save-as path, so
             // `Ctrl+S` and the toolbar button never write without a dialog.
             Cmd::Save if self.cfg.general.save_mode == SaveMode::Ask => self.ask_where_to_save(),
-            Cmd::Folder => match crate::desktop::open_folder(&self.folder()) {
-                Ok(()) => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
-                Err(e) => {
-                    self.status = Some(format!(
-                        "{}: {}",
-                        Notice::FolderFailed.text(&self.locale),
-                        self.locale.error_text(&e.to_string())
-                    ))
-                }
-            },
-            Cmd::Save | Cmd::Copy | Cmd::Print => {
+            Cmd::Save | Cmd::Copy => {
                 if let Err(e) = self.export(cmd, None, ctx) {
                     self.status = Some(format!(
                         "{}: {}",
@@ -723,10 +713,7 @@ impl App {
                 copy()?;
                 (Notice::Copied, Notice::Copied.text(l).to_owned())
             }
-            Cmd::Print => {
-                actions::print_image(pixels, m.width, m.height)?;
-                (Notice::Printed, Notice::Printed.text(l).to_owned())
-            }
+
             _ => unreachable!(),
         };
         crate::desktop::notify(&self.cfg, l, notice);
@@ -1340,10 +1327,6 @@ impl App {
                 self.locale.tr("Повторить", "Redo").to_owned()
             } else if cmd == Cmd::SaveAs {
                 self.locale.tr("Сохранить как…", "Save as…").to_owned()
-            } else if cmd == Cmd::Folder {
-                self.locale
-                    .tr("Открыть папку снимков", "Open screenshot folder")
-                    .to_owned()
             } else if cmd == Cmd::Use(Tool::Pixelate) {
                 self.locale.tr("Пикселизация", "Pixelate").to_owned()
             } else if cmd == Cmd::Use(Tool::Badge) {
@@ -1586,9 +1569,7 @@ impl App {
         if mods.ctrl || mods.command {
             return match key {
                 Key::S => Some(Cmd::Save),
-                Key::O => Some(Cmd::Folder),
                 Key::C => Some(Cmd::Copy),
-                Key::P => Some(Cmd::Print),
                 Key::Z => Some(Cmd::Undo),
                 Key::Y => Some(Cmd::Redo),
                 _ => None,
@@ -2369,7 +2350,16 @@ mod tests {
             Some(Cmd::SaveAs)
         );
         assert_eq!(app.key(Key::S, egui::Modifiers::CTRL), Some(Cmd::Save));
-        assert_eq!(app.key(Key::O, egui::Modifiers::CTRL), Some(Cmd::Folder));
+        assert!(app.key(Key::O, egui::Modifiers::CTRL).is_none());
+        assert_eq!(
+            app.key(Key::O, egui::Modifiers::NONE),
+            Some(Cmd::Use(Tool::Circle))
+        );
+        assert!(app.key(Key::P, egui::Modifiers::CTRL).is_none());
+        assert_eq!(
+            app.key(Key::P, egui::Modifiers::NONE),
+            Some(Cmd::Use(Tool::Pen))
+        );
         assert!(app.key(Key::A, egui::Modifiers::CTRL).is_none());
         assert_eq!(
             app.key(Key::A, egui::Modifiers::NONE),
