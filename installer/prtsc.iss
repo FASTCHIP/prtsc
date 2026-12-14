@@ -1,7 +1,7 @@
 ; prtsc — retain the AppId for upgrades from 0.1.1.
 #define MyAppName "prtsc"
 #define MyAppExeName "prtsc.exe"
-#define MyAppVersion "0.2.1"
+#define MyAppVersion "0.2.2"
 #define MyAppPublisher "FASTCHIP"
 
 [Setup]

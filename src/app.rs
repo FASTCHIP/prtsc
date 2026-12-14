@@ -537,7 +537,14 @@ impl App {
         self.background
             .iter()
             .map(|(m, _)| local(*m, self.cap.virt, self.scale))
-            .max_by_key(|r| r.intersect(sel).area().max(0.) as u64)
+            // Diagonally disjoint rectangles have TWO negative extents in
+            // egui. Their product is positive, but they share no pixels.
+            .filter_map(|screen| {
+                let overlap = screen.intersect(sel);
+                overlap.is_positive().then(|| (screen, overlap.area()))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(screen, _)| screen)
             .unwrap_or_else(|| self.bounds())
     }
     fn refresh(&mut self, ctx: &Context) {
@@ -2214,6 +2221,101 @@ mod tests {
         assert!(app.anns.is_empty() && app.image.is_none());
         assert_eq!(app.key(Key::Y, ctrl | egui::Modifiers::ALT), None);
         assert_eq!(app.key(Key::Z, egui::Modifiers::SHIFT), None);
+    }
+
+    #[test]
+    fn bottom_selection_keeps_toolbar_visible_and_clickable() {
+        let main = Monitor {
+            left: 0,
+            top: 0,
+            width: 2560,
+            height: 1440,
+        };
+        let right = Monitor {
+            left: 2560,
+            top: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let desktop = Monitor {
+            width: 4480,
+            ..main
+        };
+        let ctx = Context::default();
+        let mut app = App::new(
+            &ctx,
+            Capture {
+                virt: desktop,
+                scale: 1.,
+                monitors: vec![],
+            },
+            Config::default(),
+            Locale::load("ru").unwrap(),
+            None,
+        );
+        // Only geometry matters here; avoid allocating two desktop-sized textures.
+        app.background = vec![(main, Tiles(vec![])), (right, Tiles(vec![]))];
+        let frame = |app: &mut App, events| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(app.bounds()),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.frame(ctx, None),
+            )
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: Default::default(),
+        };
+        let a = pos2(150., 1320.);
+        let b = pos2(690., 1439.);
+        let _ = frame(&mut app, vec![]);
+        let _ = frame(&mut app, vec![Event::PointerMoved(a), button(a, true)]);
+        let _ = frame(&mut app, vec![Event::PointerMoved(b), button(b, false)]);
+        let out = frame(&mut app, vec![]);
+        let screen = local(main, desktop, 1.);
+        assert_eq!(app.display(), screen);
+        let sel = app.sel.unwrap();
+        let bar = Bar::layout(screen, sel, true, false);
+        assert!(screen.contains_rect(bar.panel) && bar.panel.bottom() < sel.top());
+        assert!(out.shapes.iter().any(
+            |s| matches!(&s.shape,egui::Shape::Rect(r) if r.rect==bar.panel && r.fill==PANEL)
+        ));
+        let idx = BUTTONS
+            .iter()
+            .position(|b| b.0 == Cmd::Use(Tool::Rect))
+            .unwrap();
+        let at = bar.buttons[idx].center();
+        let _ = frame(&mut app, vec![Event::PointerMoved(at)]);
+        let _ = frame(&mut app, vec![button(at, true)]);
+        let _ = frame(&mut app, vec![button(at, false)]);
+        assert_eq!(app.tool, Tool::Rect);
+        assert_eq!(app.sel, Some(sel));
+
+        // A selection spanning both monitors must still follow the larger
+        // visible part, regardless of enumeration order or fractional DPI.
+        for scale in [1., 1.25, 1.5] {
+            app.scale = scale;
+            for _ in 0..2 {
+                app.background.reverse();
+                for (left, top, expected) in
+                    [(150, 1320, main), (2200, 900, main), (2500, 900, right)]
+                {
+                    let selection = Monitor {
+                        left,
+                        top,
+                        width: 540,
+                        height: 119,
+                    };
+                    app.sel = Some(local(selection, desktop, scale));
+                    assert_eq!(app.display(), local(expected, desktop, scale));
+                }
+            }
+        }
     }
 
     #[test]

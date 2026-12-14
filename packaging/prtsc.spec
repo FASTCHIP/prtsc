@@ -1,5 +1,5 @@
 Name:           prtsc
-Version:        0.2.1
+Version:        0.2.2
 Release:        1%{?dist}
 Summary:        Offline screenshot and annotation tool
 
@@ -37,6 +37,8 @@ install -Dm644 packaging/%{name}.desktop %{buildroot}%{_datadir}/applications/%{
 %{_datadir}/applications/%{name}.desktop
 
 %changelog
+* Mon Dec 14 2026 FASTCHIP - 0.2.2-1
+- Keep the toolbar on the selected monitor near the bottom of a taller display.
 * Mon Dec 14 2026 FASTCHIP - 0.2.1-1
 - Show toolbar hints above the button or to the side, away from the mouse pointer.
 * Sun Dec 13 2026 FASTCHIP - 0.2.0-1
