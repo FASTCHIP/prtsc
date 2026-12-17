@@ -1,6 +1,6 @@
 [package]
 name = "prtsc"
-version = "0.2.3"
+version = "0.3.0"
 authors = ["FASTCHIP"]
 repository = "https://github.com/FASTCHIP/prtsc"
 readme = "README.md"

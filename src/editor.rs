@@ -37,11 +37,13 @@ pub enum Ann {
         width: u32,
     },
     Blur {
+        level: usize,
         a: (i32, i32),
         b: (i32, i32),
     },
     /// Mosaic of block means inside the rectangle; the pixels stay in place.
     Pixelate {
+        level: usize,
         a: (i32, i32),
         b: (i32, i32),
     },
@@ -75,8 +77,8 @@ impl Ann {
             | Self::Arrow { a, b, .. }
             | Self::Circle { a, b, .. }
             | Self::Rect { a, b, .. }
-            | Self::Pixelate { a, b }
-            | Self::Blur { a, b } => {
+            | Self::Pixelate { a, b, .. }
+            | Self::Blur { a, b, .. } => {
                 shift(a);
                 shift(b);
             }
@@ -136,8 +138,8 @@ pub fn bounds(ann: &Ann) -> ((i32, i32), (i32, i32)) {
         | Ann::Arrow { a, b, .. }
         | Ann::Rect { a, b, .. }
         | Ann::Circle { a, b, .. }
-        | Ann::Pixelate { a, b }
-        | Ann::Blur { a, b } => norm(*a, *b),
+        | Ann::Pixelate { a, b, .. }
+        | Ann::Blur { a, b, .. } => norm(*a, *b),
         Ann::Badge { pos, number, .. } => {
             // Saturated both ways: a badge stamped at the edge of the i32
             // space keeps an ordered box instead of wrapping to the far side.
@@ -746,7 +748,7 @@ pub fn rasterize(base: &[u8], w: u32, h: u32, anns: &[Ann]) -> Vec<u8> {
                     stroke(&mut buf, *color);
                 }
             }
-            Ann::Blur { a, b } => {
+            Ann::Blur { a, b, level } => {
                 let x = a.0.min(b.0).max(0) as u32;
                 let y = a.1.min(b.1).max(0) as u32;
                 let right = (a.0.max(b.0).max(0) as u32).min(w);
@@ -757,11 +759,13 @@ pub fn rasterize(base: &[u8], w: u32, h: u32, anns: &[Ann]) -> Vec<u8> {
                         w as usize,
                         h as usize,
                         (x, y, right - x, bottom - y),
-                        6,
+                        effect_size(false, *level),
                     );
                 }
             }
-            Ann::Pixelate { a, b } => pixelate_rgba(&mut buf, w, h, *a, *b, PIXELATE_BLOCK),
+            Ann::Pixelate { a, b, level } => {
+                pixelate_rgba(&mut buf, w, h, *a, *b, effect_size(true, *level))
+            }
             Ann::Badge { pos, number, color } => draw_badge(&mut buf, w, h, *pos, *number, *color),
             Ann::Line { a, b, color, width } => draw_line(
                 &mut buf, w as usize, h as usize, a.0, a.1, b.0, b.1, *width, *color,
@@ -838,6 +842,14 @@ pub fn blur_rect(buf: &mut [u8], w: usize, h: usize, rect: (u32, u32, u32, u32),
 
 /// Side of one mosaic block, in physical pixels.
 pub const PIXELATE_BLOCK: u32 = 8;
+pub fn effect_size(pixelate: bool, level: usize) -> u32 {
+    let levels = if pixelate {
+        [4, PIXELATE_BLOCK, 16]
+    } else {
+        [3, 6, 12]
+    };
+    levels[level.min(2)]
+}
 
 /// Replace each block's RGB with the block mean inside the rectangle `a`..`b`.
 ///
@@ -1397,6 +1409,7 @@ mod tests {
         let base = canvas(w, h, [0, 0, 0, 255]);
         let anns = vec![
             Ann::Pixelate {
+                level: 1,
                 a: (0, 0),
                 b: (16, 16),
             },
@@ -1702,10 +1715,12 @@ mod tests {
 
         // Topmost wins, and an empty list answers None.
         let low = Ann::Blur {
+            level: 1,
             a: (0, 0),
             b: (50, 50),
         };
         let high = Ann::Pixelate {
+            level: 1,
             a: (10, 10),
             b: (20, 20),
         };

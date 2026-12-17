@@ -195,10 +195,12 @@ fn s2_style_command_forks_the_history_like_4b() {
 fn s3_blur_and_pixelate_have_no_style_and_ignore_the_commands() {
     for ann in [
         Ann::Blur {
+            level: 1,
             a: (20, 20),
             b: (100, 80),
         },
         Ann::Pixelate {
+            level: 1,
             a: (20, 20),
             b: (100, 80),
         },
@@ -1160,10 +1162,12 @@ fn the_redo_journal_carries_a_removed_shape_across_a_frame_change() {
 fn a_palette_click_on_a_pick_without_a_colour_changes_nothing() {
     let (ctx, mut app) = with_anns(vec![
         Ann::Blur {
+            level: 1,
             a: (20, 20),
             b: (80, 60),
         },
         Ann::Pixelate {
+            level: 1,
             a: (90, 20),
             b: (150, 60),
         },

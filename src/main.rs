@@ -479,6 +479,7 @@ mod tests {
         let mut b = [0, 0, 0, 255].repeat(100);
         b[0] = 255;
         let a = Ann::Blur {
+            level: 1,
             a: (-4, -4),
             b: (10, 10),
         };

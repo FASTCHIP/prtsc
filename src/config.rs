@@ -12,6 +12,7 @@ pub struct General {
     pub language: String,
     pub auto_copy: bool,
     pub theme: Theme,
+    pub vertical_toolbar: bool,
     pub text_percent: u16,
     /// Close the editor after a successful export (default on; errors keep it open).
     pub auto_close: bool,
@@ -30,6 +31,7 @@ impl Default for General {
             language: String::new(),
             auto_copy: false,
             theme: Theme::System,
+            vertical_toolbar: true,
             text_percent: 100,
             auto_close: true,
             save_mode: SaveMode::Folder,

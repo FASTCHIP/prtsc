@@ -114,6 +114,9 @@ pub enum Cmd {
     /// Text size level: index into `editor::TEXT_SIZES` (0..=2). Out-of-range
     /// values are clamped by the app.
     TextSize(u32),
+    Strength(u32),
+    Flip,
+    Rotate,
     Undo,
     Redo,
     Save,
@@ -131,7 +134,8 @@ impl Tool {
     }
 }
 
-pub const BUTTONS: [(Cmd, &str, &str); 18] = [
+pub const BUTTONS: [(Cmd, &str, &str); 19] = [
+    (Rotate, "", "F7"),
     (Use(Move), "", "V"),
     (Use(Pen), "edit_pencil", "P"),
     (Use(Line), "edit_line", "L"),
@@ -151,13 +155,48 @@ pub const BUTTONS: [(Cmd, &str, &str); 18] = [
     (SaveAs, "", "Ctrl+Shift+S"),
     (Close, "cancel", "Esc"),
 ];
-pub const SEPARATORS: [usize; 4] = [1, 11, 14, BUTTONS.len() - 1];
+pub const SEPARATORS: [usize; 4] = [2, 12, 15, BUTTONS.len() - 1];
 pub const ACCENT: C = C::from_rgb(92, 205, 255);
-pub const PANEL: C = C::from_rgb(29, 34, 44);
+pub const PANEL: C = C::from_rgb(27, 34, 47);
 pub const GLYPH: C = C::from_rgb(238, 242, 250);
 pub const SELECT: C = C::from_rgb(20, 73, 101);
 /// Backing strip of the style selector row inside the toolbar.
 pub const STYLE: C = C::from_rgb(21, 25, 33);
+#[derive(Clone, Copy)]
+pub struct Chrome {
+    pub bg: C,
+    pub fg: C,
+    pub accent: C,
+    pub selected: C,
+    pub hover: C,
+    pub border: C,
+    pub well: C,
+}
+impl Chrome {
+    pub fn new(dark: bool) -> Self {
+        if dark {
+            Self {
+                bg: PANEL,
+                fg: GLYPH,
+                accent: ACCENT,
+                selected: SELECT,
+                hover: C::from_rgb(54, 66, 85),
+                border: C::from_rgb(85, 96, 115),
+                well: STYLE,
+            }
+        } else {
+            Self {
+                bg: C::from_rgb(250, 252, 255),
+                fg: C::from_rgb(29, 45, 65),
+                accent: C::from_rgb(0, 83, 151),
+                selected: C::from_rgb(211, 234, 255),
+                hover: C::from_rgb(225, 232, 242),
+                border: C::from_rgb(160, 176, 194),
+                well: C::from_rgb(232, 239, 248),
+            }
+        }
+    }
+}
 
 // Anchor to the button, not the moving pointer. Paint only: the hint must
 // never consume a click or cause hover to flicker when it covers another row.
@@ -241,17 +280,29 @@ pub fn button(
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip));
     let p = ui.painter();
+    let theme = Chrome::new(ui.visuals().dark_mode);
     let hot = resp.hovered() && enabled;
-    if active || hot {
+    if cmd == Copy {
+        p.rect_filled(
+            r,
+            8,
+            if hot {
+                C::from_rgb(0, 78, 157)
+            } else {
+                C::from_rgb(9, 99, 195)
+            },
+        );
+    }
+    if (active || hot) && cmd != Copy {
         p.rect_filled(
             r,
             7,
             if active {
-                SELECT
+                theme.selected
             } else if cmd == Close {
                 C::from_rgb(150, 38, 53)
             } else {
-                C::from_rgb(60, 70, 86)
+                theme.hover
             },
         );
     }
@@ -259,21 +310,27 @@ pub fn button(
         p.rect_filled(
             Rect::from_center_size(r.center_bottom() - vec2(0., 2.), vec2(14., 2.)),
             1,
-            ACCENT,
+            theme.accent,
         );
     }
     if resp.has_focus() {
-        p.rect_stroke(r, 7, Stroke::new(2_f32, C::WHITE), StrokeKind::Inside);
+        p.rect_stroke(r, 7, Stroke::new(2_f32, theme.fg), StrokeKind::Inside);
     }
     let c = if !enabled {
         C::from_gray(128)
+    } else if cmd == Copy || (cmd == Close && hot) {
+        C::WHITE
     } else if active {
-        ACCENT
+        theme.accent
     } else {
-        GLYPH
+        theme.fg
     };
     let st = Stroke::new(1.8_f32, c);
-    let o = r.center() - vec2(10., 10.);
+    let o = if cmd == Copy && r.width() > 50. {
+        r.left_center() + vec2(7., -10.)
+    } else {
+        r.center() - vec2(10., 10.)
+    };
     let pt = |x: f32, y: f32| o + vec2(x, y);
     let line = |x, y, u, v| {
         p.line_segment([pt(x, y), pt(u, v)], st);
@@ -287,6 +344,14 @@ pub fn button(
         );
     };
     match cmd {
+        Rotate => {
+            rect(1., 1., 6., 12.);
+            rect(8., 14., 19., 19.);
+            line(10., 3., 16., 3.);
+            line(16., 3., 16., 10.);
+            line(13., 7., 16., 10.);
+            line(19., 7., 16., 10.);
+        }
         Use(Move) => {
             line(1., 10., 19., 10.);
             line(10., 1., 10., 19.);
@@ -372,10 +437,17 @@ pub fn button(
         }
         // Style levels are painted by the coordinator's selector row, never
         // as fixed toolbar cells.
-        Stroke(_) | TextSize(_) => {}
+        Stroke(_) | TextSize(_) | Strength(_) | Flip => {}
         Color => {
-            p.circle_filled(r.center(), 8., ink);
-            p.circle_stroke(r.center(), 8.5, Stroke::new(1_f32, GLYPH));
+            p.circle_filled(r.center(), 8., if enabled { ink } else { theme.well });
+            p.circle_stroke(
+                r.center(),
+                8.5,
+                Stroke::new(1_f32, if enabled { theme.fg } else { theme.border }),
+            );
+            if !enabled {
+                line(3., 17., 17., 3.);
+            }
         }
         Undo | Redo => {
             let pt = |x: f32, y| pt(if cmd == Redo { 20. - x } else { x }, y);
@@ -394,6 +466,26 @@ pub fn button(
             line(12., 17., 7., 17.);
         }
         Copy => {
+            if r.width() > 50. {
+                let title = tip.split('·').next().unwrap_or(tip).trim();
+                let galley =
+                    p.layout_no_wrap(title.to_owned(), egui::FontId::proportional(13.), C::WHITE);
+                if galley.size().x < r.width() - 37. {
+                    p.galley(
+                        r.left_center() + vec2(32., -galley.size().y / 2.),
+                        galley,
+                        C::WHITE,
+                    );
+                } else {
+                    p.text(
+                        r.center() + vec2(10., 0.),
+                        egui::Align2::CENTER_CENTER,
+                        "Ctrl+C",
+                        egui::FontId::proportional(13.),
+                        C::WHITE,
+                    );
+                }
+            }
             rect(7., 7., 18., 18.);
             line(3., 13., 2., 13.);
             line(2., 13., 2., 2.);
@@ -401,9 +493,12 @@ pub fn button(
             line(13., 2., 13., 4.);
         }
         Save => {
-            rect(2., 2., 18., 18.);
-            rect(6., 2., 13., 7.);
-            rect(6., 12., 14., 18.);
+            line(10., 1., 10., 13.);
+            line(5., 8., 10., 13.);
+            line(15., 8., 10., 13.);
+            line(2., 14., 2., 18.);
+            line(2., 18., 18., 18.);
+            line(18., 18., 18., 14.);
         }
         SaveAs => {
             line(2., 18., 2., 2.);
@@ -466,6 +561,12 @@ pub fn cells(row: Rect, gap: f32) -> [Option<Rect>; 3] {
 /// One source of truth for painting and hit testing, including narrow displays.
 pub struct Bar {
     pub panel: Rect,
+    pub main: Rect,
+    pub props: Option<Rect>,
+    pub palette: Option<Rect>,
+    pub flip: Option<Rect>,
+    /// Top in horizontal mode, left in vertical mode.
+    pub above: bool,
     pub buttons: [Rect; BUTTONS.len()],
     /// Selector row for stroke thickness or text size; `None` when it does
     /// not fit the panel or the screen.
@@ -474,67 +575,262 @@ pub struct Bar {
     pub extra: Option<Rect>,
 }
 impl Bar {
-    pub fn layout(screen: Rect, sel: Rect, style_row: bool, extra_row: bool) -> Self {
+    #[cfg(test)]
+    pub fn layout(screen: Rect, sel: Rect, style: bool, extra: bool) -> Self {
+        Self::place(screen, sel, style, extra, None)
+    }
+    pub fn place(
+        screen: Rect,
+        sel: Rect,
+        style_row: bool,
+        extra_row: bool,
+        preferred: Option<bool>,
+    ) -> Self {
         let cols = if screen.width() >= BUTTONS.len() as f32 * 38. + 40. {
             BUTTONS.len()
         } else {
             (((screen.width() - 20.) / 38.).floor() as usize).clamp(1, 9)
         };
         let rows = BUTTONS.len().div_ceil(cols);
-        let w = cols as f32 * 38. + if rows == 1 { 32. } else { 12. };
-        let extra_h = if extra_row { 42. } else { 0. };
+        let label = if rows == 1 && screen.width() >= 852. {
+            90.
+        } else {
+            0.
+        };
+        let w = cols as f32 * 38. + if rows == 1 { 32. + label } else { 12. };
         let rows_h = 12. + 38. * rows as f32;
-        // The selector row is reserved only when three usable cells fit and
-        // the taller panel still fits the screen; otherwise it is omitted and
-        // nothing is clipped.
-        let style_rect = Rect::from_min_size(pos2(0., 0.), vec2(w - 16., 34.));
-        let style = style_row
-            && cells(style_rect, 4.).iter().all(Option::is_some)
-            && rows_h + 38. + extra_h <= screen.height() - 10.;
-        let h = rows_h + if style { 38. } else { 0. } + extra_h;
+        // Reserve the largest stack when choosing a side. Only the outer
+        // edge grows when the text field opens; command targets never move.
+        let narrow = w < 310.;
+        let ph = if narrow { 84. } else { 50. };
+        let has_props = rows_h + ph + 10. <= screen.height();
+        let reserve = if has_props { ph } else { 0. };
+        let max_h = rows_h
+            + reserve
+            + if rows_h + reserve + 52. <= screen.height() {
+                42.
+            } else {
+                0.
+            };
+        let above = preferred.unwrap_or_else(|| {
+            sel.bottom() + max_h + 16. > screen.bottom()
+                && (sel.top() - max_h - 16. >= screen.top()
+                    || sel.top() - screen.top() > screen.bottom() - sel.bottom())
+        });
         let x = (sel.center().x - w / 2.).clamp(
             screen.left() + 4.,
             (screen.right() - w - 4.).max(screen.left() + 4.),
         );
-        let y = if sel.bottom() + h + 16. <= screen.bottom() {
-            sel.bottom() + 12.
-        } else if sel.top() - h - 16. >= screen.top() {
-            sel.top() - h - 12.
+        let low = screen.top() + 5. + if above { max_h - rows_h } else { 0. };
+        let high = screen.bottom() - 5. - if above { rows_h } else { max_h };
+        let ideal = if above {
+            sel.top() - 12. - rows_h
         } else {
-            screen.bottom() - h - 10.
+            sel.bottom() + 12.
         };
-        let panel = Rect::from_min_size(pos2(x, y.max(screen.top() + 3.)), vec2(w, h));
+        let y = ideal.clamp(low, high.max(low));
+        let main = Rect::from_min_size(pos2(x, y), vec2(w, rows_h));
         let buttons = std::array::from_fn(|i| {
             let dx = if rows == 1 {
                 SEPARATORS.iter().filter(|&&j| i >= j).count() as f32 * 5.
             } else {
                 0.
             };
+            let after = if i > 15 { label } else { 0. };
             Rect::from_min_size(
-                panel.min
+                main.min
                     + vec2(
-                        7. + (i % cols) as f32 * 38. + dx,
+                        7. + (i % cols) as f32 * 38. + dx + after,
                         7. + (i / cols) as f32 * 38.,
                     ),
-                vec2(36., 36.),
+                vec2(if i == 15 { 36. + label } else { 36. }, 36.),
             )
         });
-        let style = style.then(|| {
+        let row = |offset: f32, h: f32, width: f32| {
+            Rect::from_center_size(
+                pos2(
+                    main.center().x,
+                    if above {
+                        main.top() - offset - h / 2.
+                    } else {
+                        main.bottom() + offset + h / 2.
+                    },
+                ),
+                vec2(width, h),
+            )
+        };
+        let props = has_props.then(|| row(6., ph - 6., w.min(472.)));
+        let extra = extra_row.then(|| {
+            row(
+                if max_h >= rows_h + reserve + 42. {
+                    reserve + 4.
+                } else {
+                    4.
+                },
+                36.,
+                (w - 16.).min(472.),
+            )
+        });
+        let props = props.filter(|_| !extra_row || max_h >= rows_h + reserve + 42.);
+        Self::assemble(main, buttons, props, extra, above, style_row)
+    }
+
+    /// Keep the tool rail beside the selection. The property strip uses
+    /// the remaining width, never the rail's button or pointer area.
+    pub fn vertical(
+        screen: Rect,
+        sel: Rect,
+        style_row: bool,
+        extra_row: bool,
+        preferred: Option<bool>,
+    ) -> Self {
+        let count = BUTTONS.len();
+        let available = (screen.height() - 22.).max(1.);
+        let single = available >= count as f32 * 34. + 20.;
+        let rows = if single {
+            count
+        } else {
+            let capacity = ((available / 38.) as usize).clamp(1, count - 1);
+            count.div_ceil(count.div_ceil(capacity))
+        };
+        let cols = count.div_ceil(rows);
+        let gaps = if single { 20. } else { 0. };
+        let pitch = ((available - gaps) / rows as f32).min(38.);
+        let h = rows as f32 * pitch + gaps + 12.;
+        let w = cols as f32 * 38. + 12.;
+        let left_space = sel.left() - screen.left();
+        let right_space = screen.right() - sel.right();
+        let left = preferred.unwrap_or(right_space < w + 16. && left_space > right_space);
+        let x = if left {
+            sel.left() - 12. - w
+        } else {
+            sel.right() + 12.
+        };
+        let x = x.clamp(
+            screen.left() + 4.,
+            (screen.right() - w - 4.).max(screen.left() + 4.),
+        );
+        let y = (sel.center().y - h / 2.).clamp(
+            screen.top() + 5.,
+            (screen.bottom() - h - 5.).max(screen.top() + 5.),
+        );
+        let main = Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let buttons = std::array::from_fn(|i| {
+            let gap = if single {
+                SEPARATORS.iter().filter(|&&j| i >= j).count() as f32 * 5.
+            } else {
+                0.
+            };
             Rect::from_min_size(
-                panel.left_bottom() + vec2(8., -extra_h - 38. + 2.),
-                vec2(w - 16., 34.),
+                main.min
+                    + vec2(
+                        7. + (i / rows) as f32 * 38.,
+                        7. + (i % rows) as f32 * pitch + gap,
+                    ),
+                vec2(36., pitch - 2.),
             )
         });
-        let extra = Rect::from_min_size(panel.left_bottom() + vec2(8., -39.), vec2(w - 16., 36.));
-        let extra = (extra_h > 0.).then_some(extra);
+        let (lo, hi) = if left {
+            (main.right() + 6., screen.right() - 4.)
+        } else {
+            (screen.left() + 4., main.left() - 6.)
+        };
+        // If a forced side puts the rail inside the frame, use the larger clear span.
+        let (lo, hi) = if hi - lo < 310. && screen.width() > 2. * (hi - lo) + w + 20. {
+            if left {
+                (screen.left() + 4., main.left() - 6.)
+            } else {
+                (main.right() + 6., screen.right() - 4.)
+            }
+        } else {
+            (lo, hi)
+        };
+        let width = (hi - lo).clamp(0., 472.);
+        let ph = if width < 310. { 78. } else { 44. };
+        let px = (sel.center().x - width / 2.).clamp(lo, (hi - width).max(lo));
+        let up = sel.bottom() + ph + 58. > screen.bottom()
+            && sel.top() - screen.top() > screen.bottom() - sel.bottom();
+        let py = if up {
+            sel.top() - 12. - ph
+        } else {
+            sel.bottom() + 12.
+        };
+        let low = screen.top() + if up { 47. } else { 5. };
+        let high = screen.bottom() - ph - if up { 5. } else { 47. };
+        let py = py.clamp(low, high.max(low));
+        let props = (width >= 88.).then(|| Rect::from_min_size(pos2(px, py), vec2(width, ph)));
+        let extra = extra_row.then(|| {
+            Rect::from_min_size(
+                pos2(px, if up { py - 42. } else { py + ph + 6. }),
+                vec2(width, 36.),
+            )
+        });
+        Self::assemble(main, buttons, props, extra, left, style_row)
+    }
+    fn assemble(
+        main: Rect,
+        buttons: [Rect; BUTTONS.len()],
+        props: Option<Rect>,
+        extra: Option<Rect>,
+        above: bool,
+        style_row: bool,
+    ) -> Self {
+        let narrow = props.is_some_and(|p| p.width() < 310.);
+        let flip = props
+            .filter(|r| r.width() >= 410.)
+            .map(|r| Rect::from_center_size(r.right_center() - vec2(22., 0.), vec2(32., 32.)));
+        let mut style = None;
+        let mut palette = None;
+        if let Some(r) = props {
+            let mut line = r.shrink2(vec2(if narrow { 8. } else { 6. }, 5.));
+            if flip.is_some() {
+                line.max.x -= 39.;
+            }
+            if narrow {
+                let mut a = line;
+                a.max.y = a.top() + 32.;
+                palette = Some(a);
+                line.min.y += 36.;
+            }
+            let sw = if narrow {
+                line.width()
+            } else {
+                (line.width() * 0.32).clamp(84., 134.)
+            };
+            if style_row && sw >= 3. * MIN_CELL + 8. {
+                style = Some(Rect::from_min_max(
+                    pos2(line.right() - sw, line.top()),
+                    line.max,
+                ));
+                line.max.x -= sw + 6.;
+            }
+            if !narrow {
+                palette = Some(line);
+            }
+        }
+        let panel = [props, extra]
+            .into_iter()
+            .flatten()
+            .fold(main, |r, a| r.union(a));
         Self {
+            main,
             panel,
             buttons,
             style,
             extra,
+            palette,
+            flip,
+            above,
+            props,
         }
     }
-
+    pub fn contains(&self, p: egui::Pos2) -> bool {
+        self.main.contains(p)
+            || [self.props, self.extra]
+                .into_iter()
+                .flatten()
+                .any(|r| r.contains(p))
+    }
     /// The three selector cells of the style row, or three `None`s.
     pub fn style_cells(&self) -> [Option<Rect>; 3] {
         self.style.map_or([None; 3], |r| cells(r, 4.))
@@ -705,7 +1001,7 @@ mod tests {
                             match b.style {
                                 None => assert!(cells.iter().all(Option::is_none)),
                                 Some(row) => {
-                                    assert!(selector_sits_below_buttons(&b, row));
+                                    assert!(selector_clears_buttons(&b, row));
                                     for c in cells.iter().flatten() {
                                         assert!(c.width() >= MIN_CELL - 0.01);
                                         assert!(row.contains_rect(*c));
@@ -728,6 +1024,62 @@ mod tests {
     /// Selector presence must match the fit rule, not merely "never crashed":
     /// a test that only ever sees `None` would pass with the row removed.
     #[test]
+    fn vertical_rail_stays_visible() {
+        for (w, h) in [
+            (300., 250.),
+            (390., 420.),
+            (800., 600.),
+            (1024., 720.),
+            (1280., 800.),
+            (1920., 1080.),
+        ] {
+            let screen = Rect::from_min_size(pos2(2560., -50.), vec2(w, h));
+            for corner in [
+                screen.left_top(),
+                screen.right_bottom(),
+                screen.center(),
+                screen.left_bottom(),
+                screen.right_top(),
+            ] {
+                let sel = Rect::from_center_size(corner, vec2(40., 50.));
+                for side in [None, Some(true), Some(false)] {
+                    let b = Bar::vertical(screen, sel, true, true, side);
+                    assert!(screen.contains_rect(b.panel), "{w}x{h} {:?}", b.panel);
+                    assert_eq!(
+                        b.buttons,
+                        Bar::vertical(screen, sel, false, false, side).buttons
+                    );
+                    assert!(!b.main.intersects(b.props.unwrap()));
+                    assert!(!b.main.intersects(b.extra.unwrap()));
+                    for (i, r) in b.buttons.iter().enumerate() {
+                        assert!(b.main.contains_rect(*r) && b.contains(r.center()));
+                        assert!(!b.buttons[..i].iter().any(|a| a.intersects(*r)));
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn classic_plus_anchor_and_hitboxes() {
+        for w in [390., 723., 724., 814., 1920.] {
+            for bottom in [400., 950., 990., 1079.] {
+                let screen = Rect::from_min_size(pos2(0., 0.), vec2(w, 1080.));
+                let sel = Rect::from_min_max(pos2(10., bottom - 270.), pos2(w - 20., bottom));
+                for side in [None, Some(true), Some(false)] {
+                    let b = Bar::place(screen, sel, false, false, side);
+                    for (style, text) in [(true, false), (true, true), (false, true)] {
+                        let a = Bar::place(screen, sel, style, text, side);
+                        assert_eq!(a.buttons, b.buttons);
+                        assert!(screen.contains_rect(a.panel));
+                        assert!(a.buttons.iter().all(|r| a.contains(r.center())));
+                        assert!(a.palette.zip(a.style).is_none_or(|(p, s)| !p.intersects(s)));
+                        assert!(a.props.zip(a.extra).is_none_or(|(p, s)| !p.intersects(s)));
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn selector_row_presence_matches_the_fit_rule() {
         let sel = Rect::from_center_size(pos2(200., 180.), vec2(40., 50.));
         let shown = |w: f32, h: f32, extra: bool| {
@@ -744,12 +1096,12 @@ mod tests {
         // and without the palette row.
         assert!(shown(300., 350., true), "300x350 with palette");
         assert!(shown(300., 350., false), "300x350 without palette");
-        // 18 buttons in three columns: six rows. With palette, style and
-        // margins the minimum screen height is now 330 points.
-        assert!(shown(150., 350., true), "150x350 with palette");
-        assert!(shown(150., 330., true));
-        assert!(!shown(150., 329., true));
-        assert!(shown(150., 350., false), "150x350 without palette");
+        // Narrow screens stack colour and width. Keep the text field usable.
+        assert!(!shown(150., 350., true), "150x350 with palette");
+        // The rotation switch is the 19th command: seven rows at three columns.
+        assert!(shown(150., 414., true));
+        assert!(!shown(150., 413., true));
+        assert!(shown(150., 372., false), "150x372 without palette");
         // 96-133 px: two columns, cells fall below 22 px.
         assert!(!shown(120., 500., false), "120x500 without palette");
         // A 300 px wide screen only 205 px tall cannot hold the taller panel.
@@ -767,10 +1119,8 @@ mod tests {
     }
 
     /// The style row sits below the last button row and above the extra row.
-    fn selector_sits_below_buttons(b: &Bar, row: Rect) -> bool {
-        b.buttons
-            .iter()
-            .all(|r| !r.intersects(row) && r.bottom() <= row.top() + 0.01)
+    fn selector_clears_buttons(b: &Bar, row: Rect) -> bool {
+        b.buttons.iter().all(|r| !r.intersects(row))
             && b.extra.is_none_or(|e| !e.intersects(row))
             && b.panel.contains_rect(row)
     }

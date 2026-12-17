@@ -6,7 +6,7 @@ use crate::{
     desktop::Notice,
     editor::{self, Ann},
     i18n::Locale,
-    ui::{self, Bar, Cmd, Tool, ACCENT, BUTTONS, GLYPH, PANEL, SELECT},
+    ui::{self, Bar, Cmd, Tool, ACCENT, BUTTONS, GLYPH, PANEL},
 };
 use egui::{
     pos2, vec2, Color32, ColorImage, Context, CursorIcon, Event, Key, Pos2, Rect, Stroke,
@@ -28,12 +28,13 @@ enum Drag {
 /// a delete has to put the annotation back at *its* z-position, not on top.
 type AnnId = u64;
 
-/// One style field: which of the three a command or a step writes.
+/// One style field: which property a command or a step writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
     Color,
     Width,
     Size,
+    Strength,
 }
 
 /// A style value together with the field it belongs to. `Step::Style` carries
@@ -44,6 +45,7 @@ enum Style {
     Color([u8; 4]),
     Width(u32),
     Size(u32),
+    Strength(usize),
 }
 
 impl Style {
@@ -52,6 +54,7 @@ impl Style {
             Self::Color(_) => Field::Color,
             Self::Width(_) => Field::Width,
             Self::Size(_) => Field::Size,
+            Self::Strength(_) => Field::Strength,
         }
     }
 }
@@ -61,6 +64,9 @@ impl Style {
 /// no stroke, a badge a colour only.
 fn style_of(ann: &Ann, field: Field) -> Option<Style> {
     match (ann, field) {
+        (Ann::Blur { level, .. } | Ann::Pixelate { level, .. }, Field::Strength) => {
+            Some(Style::Strength(*level))
+        }
         (
             Ann::Pen { color, .. }
             | Ann::Marker { color, .. }
@@ -90,6 +96,10 @@ fn style_of(ann: &Ann, field: Field) -> Option<Style> {
 /// case nothing was written.
 fn set_style(ann: &mut Ann, style: Style) -> bool {
     match (ann, style) {
+        (Ann::Blur { level, .. } | Ann::Pixelate { level, .. }, Style::Strength(n)) => {
+            *level = n.min(2);
+            true
+        }
         (
             Ann::Pen { color, .. }
             | Ann::Marker { color, .. }
@@ -368,6 +378,9 @@ pub struct App {
     image: Option<FrameImage>,
     text_buf: String,
     show_color: bool,
+    effect_level: usize,
+    preferred_side: Option<bool>,
+    current_side: bool,
     sized: bool,
     focus_text: bool,
     previous: Option<Rect>,
@@ -521,6 +534,9 @@ impl App {
             image: None,
             text_buf: String::new(),
             show_color: false,
+            effect_level: 1,
+            preferred_side: None,
+            current_side: false,
             sized: false,
             focus_text: false,
             previous: None,
@@ -582,6 +598,31 @@ impl App {
                 self.pick = None;
             }
             Cmd::Color => self.show_color = !self.show_color,
+            Cmd::Flip => self.preferred_side = Some(!self.current_side),
+            Cmd::Rotate => {
+                self.preferred_side = None;
+                self.cfg.general.vertical_toolbar = !self.cfg.general.vertical_toolbar;
+                #[cfg(not(test))]
+                if let Err(e) = Config::load().and_then(|mut latest| {
+                    latest.general.vertical_toolbar = self.cfg.general.vertical_toolbar;
+                    latest.save_to(&Config::path())
+                }) {
+                    self.status = Some(format!(
+                        "{}: {e}",
+                        self.locale.tr(
+                            "Не удалось запомнить ориентацию",
+                            "Could not save toolbar orientation"
+                        )
+                    ));
+                }
+                ctx.request_repaint();
+            }
+            Cmd::Strength(n) => {
+                if self.effect().is_some() {
+                    self.effect_level = (n as usize).min(2);
+                    self.style_pick(Style::Strength(self.effect_level), ctx);
+                }
+            }
             Cmd::Stroke(level) => {
                 let level = (level as usize).min(editor::STROKE_WIDTHS.len() - 1);
                 match self.picked() {
@@ -795,6 +836,9 @@ impl App {
         let Some((idx, _)) = self.picked() else {
             return;
         };
+        if let Some(Style::Strength(n)) = style_of(&self.anns[idx], Field::Strength) {
+            self.effect_level = n.min(2);
+        }
         let (color, width, size) = {
             let ann = &self.anns[idx];
             (
@@ -1084,8 +1128,16 @@ impl App {
                         color,
                         width,
                     },
-                    Tool::Blur => Ann::Blur { a, b: a },
-                    Tool::Pixelate => Ann::Pixelate { a, b: a },
+                    Tool::Blur => Ann::Blur {
+                        a,
+                        b: a,
+                        level: self.effect_level,
+                    },
+                    Tool::Pixelate => Ann::Pixelate {
+                        a,
+                        b: a,
+                        level: self.effect_level,
+                    },
                     Tool::Badge => Ann::Badge {
                         pos: a,
                         number: badge,
@@ -1258,7 +1310,7 @@ impl App {
         match drag {
             Drag::Draw => {
                 if let Some(a) = self.drawing.take() {
-                    if !matches!(&a,Ann::Blur{a,b}|Ann::Pixelate{a,b}|Ann::Circle{a,b,..} if a.0==b.0||a.1==b.1)
+                    if !matches!(&a,Ann::Blur{a,b,..}|Ann::Pixelate{a,b,..}|Ann::Circle{a,b,..} if a.0==b.0||a.1==b.1)
                     {
                         self.undone.clear();
                         self.redo.clear();
@@ -1283,6 +1335,7 @@ impl App {
                 self.pick = None;
                 self.editing = None;
                 self.show_color = false;
+                self.preferred_side = None;
             }
             Drag::Handle(_, orig) => {
                 let Some(m) = valid else {
@@ -1304,26 +1357,116 @@ impl App {
         self.refresh(ctx);
         ctx.request_repaint();
     }
+    fn effect(&self) -> Option<bool> {
+        if let Some((i, _)) = self.picked() {
+            match self.anns[i] {
+                Ann::Blur { .. } => Some(false),
+                Ann::Pixelate { .. } => Some(true),
+                _ => None,
+            }
+        } else {
+            match self.tool {
+                Tool::Blur => Some(false),
+                Tool::Pixelate => Some(true),
+                _ => None,
+            }
+        }
+    }
+    fn has_style(&self) -> bool {
+        self.effect().is_some()
+            || self.style_is_text()
+            || self.picked().map_or_else(
+                || self.tool.uses_stroke(),
+                |(i, _)| style_of(&self.anns[i], Field::Width).is_some(),
+            )
+    }
     fn bar(&mut self, ui: &mut egui::Ui, b: &Bar) -> Option<Cmd> {
         let mut clicked = None;
-        ui.painter().rect_filled(b.panel, 12, PANEL);
-        ui.painter().rect_stroke(
-            b.panel,
-            12,
-            Stroke::new(1_f32, Color32::from_gray(110)),
-            StrokeKind::Inside,
-        );
+        let theme = ui::Chrome::new(ui.visuals().dark_mode);
+        self.current_side = b.above;
+        for r in [Some(b.main), b.props, b.extra].into_iter().flatten() {
+            let p = ui.painter();
+            p.rect_filled(
+                r.translate(vec2(0., 2.)).expand(1.),
+                13,
+                Color32::from_black_alpha(44),
+            );
+            p.rect_filled(r, 12, theme.bg);
+            p.rect_stroke(r, 12, Stroke::new(1_f32, theme.border), StrokeKind::Inside);
+        }
+        if let Some(r) = b.flip {
+            let resp = ui.interact(r, ui.id().with("flip"), egui::Sense::click());
+            let vertical = self.cfg.general.vertical_toolbar;
+            let hint = if vertical && b.above {
+                self.locale
+                    .tr("Панель вправо · F6", "Move toolbar right · F6")
+            } else if vertical {
+                self.locale
+                    .tr("Панель влево · F6", "Move toolbar left · F6")
+            } else if b.above {
+                self.locale.tr("Панель вниз · F6", "Move toolbar down · F6")
+            } else {
+                self.locale.tr("Панель вверх · F6", "Move toolbar up · F6")
+            };
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, hint));
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 6, theme.hover);
+            }
+            if resp.has_focus() {
+                ui.painter().rect_stroke(
+                    r,
+                    6,
+                    Stroke::new(2_f32, theme.accent),
+                    StrokeKind::Inside,
+                );
+            }
+            let dy = if b.above { 3. } else { -3. };
+            let center = r.center();
+            for dx in [-6., 6.] {
+                ui.painter().line_segment(
+                    if vertical {
+                        [center + vec2(-dy, dx), center + vec2(dy, 0.)]
+                    } else {
+                        [center + vec2(dx, -dy), center + vec2(0., dy)]
+                    },
+                    Stroke::new(2_f32, theme.fg),
+                );
+            }
+            ui::toolbar_hint(&resp, hint);
+            if resp.clicked() {
+                clicked = Some(Cmd::Flip);
+            }
+        }
+        if b.buttons[BUTTONS.len() - 1].left() == b.buttons[0].left() {
+            for i in ui::SEPARATORS {
+                let z = b.buttons[i].center_top() - vec2(0., 3.5);
+                ui.painter().line_segment(
+                    [z - vec2(10., 0.), z + vec2(10., 0.)],
+                    Stroke::new(1_f32, theme.border),
+                );
+            }
+        }
         if b.buttons[BUTTONS.len() - 1].top() == b.buttons[0].top() {
             for i in ui::SEPARATORS {
                 let z = b.buttons[i].left_center() - vec2(3.5, 0.);
                 ui.painter().line_segment(
                     [z - vec2(0., 10.), z + vec2(0., 10.)],
-                    Stroke::new(1_f32, Color32::from_gray(108)),
+                    Stroke::new(1_f32, theme.border),
                 );
             }
         }
         for (r, (cmd, key, short)) in b.buttons.iter().zip(BUTTONS) {
-            let mut label = if cmd == Cmd::Redo {
+            let mut label = if cmd == Cmd::Rotate {
+                if self.cfg.general.vertical_toolbar {
+                    self.locale
+                        .tr("Горизонтальная панель", "Horizontal toolbar")
+                } else {
+                    self.locale.tr("Вертикальная панель", "Vertical toolbar")
+                }
+                .to_owned()
+            } else if cmd == Cmd::Color {
+                self.locale.tr("Другие цвета", "More colors").to_owned()
+            } else if cmd == Cmd::Redo {
                 self.locale.tr("Повторить", "Redo").to_owned()
             } else if cmd == Cmd::SaveAs {
                 self.locale.tr("Сохранить как…", "Save as…").to_owned()
@@ -1346,7 +1489,8 @@ impl App {
             if !short.is_empty() {
                 label.push_str(&format!("  ·  {short}"));
             }
-            let active = cmd == Cmd::Use(self.tool) || (cmd == Cmd::Color && self.show_color);
+            let active = cmd == Cmd::Use(self.tool)
+                || (cmd == Cmd::Color && self.show_color && self.effect().is_none());
             if ui::button(
                 ui,
                 *r,
@@ -1355,6 +1499,7 @@ impl App {
                 active,
                 Color32::from_rgb(self.color[0], self.color[1], self.color[2]),
                 match cmd {
+                    Cmd::Color => self.effect().is_none(),
                     Cmd::Undo => !self.steps.is_empty(),
                     Cmd::Redo => !self.redo.is_empty(),
                     _ => true,
@@ -1366,24 +1511,68 @@ impl App {
         if let Some(cmd) = self.style_row(ui, b) {
             clicked = Some(cmd);
         }
-        if self.show_color {
-            if let Some(extra) = b.extra {
-                let size = (extra.width() / 8.).min(36.);
-                for (i, c) in PRESET_COLORS.iter().enumerate() {
-                    let pos = extra.center() + vec2((i as f32 - 3.5) * size, 0.);
-                    let r = Rect::from_center_size(pos, vec2(size, 34.));
+        if let Some(row) = b.palette {
+            if let Some(pixel) = self.effect() {
+                let label = if pixel {
+                    self.locale.tr("Размер блока", "Block size")
+                } else {
+                    self.locale.tr("Радиус размытия", "Blur radius")
+                };
+                ui.painter().with_clip_rect(row).text(
+                    row.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::proportional(14.),
+                    theme.fg,
+                );
+            } else {
+                let extra_colors = [
+                    [255, 184, 199, 255],
+                    [202, 32, 70, 255],
+                    [167, 83, 27, 255],
+                    [165, 205, 20, 255],
+                    [14, 155, 148, 255],
+                    [0, 71, 160, 255],
+                    [105, 65, 191, 255],
+                    [104, 119, 140, 255],
+                ];
+                let colors = if self.show_color == PRESET_COLORS.contains(&self.color) {
+                    &extra_colors
+                } else {
+                    &PRESET_COLORS
+                };
+                let size = (row.width() / 8.).min(34.);
+                let rad = (size / 2. - 4.).clamp(2., 10.);
+                for (i, c) in colors.iter().enumerate() {
+                    let pos = row.center() + vec2((i as f32 - 3.5) * size, 0.);
+                    let r = Rect::from_center_size(pos, vec2(size, row.height()));
                     let resp = ui.interact(r, ui.id().with(("palette", i)), egui::Sense::click());
                     let label = format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
                     resp.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label)
                     });
-                    ui.painter()
-                        .circle_filled(pos, 9., Color32::from_rgb(c[0], c[1], c[2]));
-                    ui.painter()
-                        .circle_stroke(pos, 9., Stroke::new(1_f32, GLYPH));
-                    if self.color == *c || resp.hovered() || resp.has_focus() {
-                        ui.painter()
-                            .circle_stroke(pos, 12., Stroke::new(2_f32, ACCENT));
+                    let p = ui.painter();
+                    if resp.hovered() {
+                        p.rect_filled(r, 6, theme.hover);
+                    }
+                    if resp.has_focus() {
+                        p.rect_stroke(r, 6, Stroke::new(2_f32, theme.accent), StrokeKind::Inside);
+                    }
+                    p.circle_filled(pos, rad, Color32::from_rgb(c[0], c[1], c[2]));
+                    p.circle_stroke(pos, rad, Stroke::new(1_f32, theme.border));
+                    if self.color == *c {
+                        p.circle_stroke(pos, rad + 2.5, Stroke::new(1.5_f32, theme.accent));
+                        let contrast = if 3 * c[0] as u32 + 6 * c[1] as u32 + c[2] as u32 > 1450 {
+                            Color32::BLACK
+                        } else {
+                            Color32::WHITE
+                        };
+                        for (x, y) in [(-0.54, -0.05), (0.54, -0.38)] {
+                            p.line_segment(
+                                [pos + vec2(x, y) * rad, pos + vec2(-0.13, 0.35) * rad],
+                                Stroke::new(2_f32, contrast),
+                            );
+                        }
                     }
                     ui::toolbar_hint(&resp, &label);
                     if resp.clicked() {
@@ -1391,7 +1580,8 @@ impl App {
                     }
                 }
             }
-        } else if self.tool == Tool::Text || self.editing.is_some() {
+        }
+        if self.tool == Tool::Text || self.editing.is_some() {
             if let Some(extra) = b.extra {
                 let hint = self.locale.tr(
                     "Введите текст и щёлкните на снимке",
@@ -1456,12 +1646,19 @@ impl App {
     /// level.
     fn style_row(&self, ui: &mut egui::Ui, b: &Bar) -> Option<Cmd> {
         let row = b.style?;
-        ui.painter().rect_filled(row, 6, ui::STYLE);
+        let theme = ui::Chrome::new(ui.visuals().dark_mode);
+        ui.painter().rect_filled(row, 6, theme.well);
+        let effect = self.effect();
         let text = self.style_is_text();
         let mut clicked = None;
         for (i, cell) in b.style_cells().into_iter().enumerate() {
             let Some(r) = cell else { continue };
-            let (active, what) = if text {
+            let (active, what) = if effect.is_some() {
+                (
+                    self.effect_level == i,
+                    self.locale.tr("Сила эффекта", "Effect strength"),
+                )
+            } else if text {
                 (
                     self.text_level == i,
                     self.locale.tr("Размер текста", "Text size"),
@@ -1477,7 +1674,7 @@ impl App {
                     self.locale.tr("Толщина", "Thickness"),
                 )
             };
-            let px = self.style_px(i);
+            let px = effect.map_or_else(|| self.style_px(i), |pixel| editor::effect_size(pixel, i));
             let label = format!("{what}: {px} px");
             let resp = ui.interact(r, ui.id().with(("style", text, i)), egui::Sense::click());
             resp.widget_info(|| {
@@ -1485,15 +1682,15 @@ impl App {
             });
             let p = ui.painter();
             if active {
-                p.rect_filled(r, 5, SELECT);
+                p.rect_filled(r, 5, theme.selected);
             } else if resp.hovered() {
-                p.rect_filled(r, 5, Color32::from_rgb(60, 70, 86));
+                p.rect_filled(r, 5, theme.hover);
             }
-            let ink = if active { ACCENT } else { GLYPH };
+            let ink = if active { theme.accent } else { theme.fg };
             if resp.has_focus() {
-                p.rect_stroke(r, 5, Stroke::new(2_f32, Color32::WHITE), StrokeKind::Inside);
+                p.rect_stroke(r, 5, Stroke::new(2_f32, theme.fg), StrokeKind::Inside);
             }
-            if text {
+            if text || effect.is_some() {
                 p.text(
                     r.center(),
                     egui::Align2::CENTER_CENTER,
@@ -1514,7 +1711,9 @@ impl App {
             }
             ui::toolbar_hint(&resp, &label);
             if resp.clicked() {
-                clicked = Some(if text {
+                clicked = Some(if effect.is_some() {
+                    Cmd::Strength(i as u32)
+                } else if text {
                     Cmd::TextSize(i as u32)
                 } else {
                     Cmd::Stroke(i as u32)
@@ -1556,6 +1755,12 @@ impl App {
         true
     }
     fn key(&self, key: Key, mods: egui::Modifiers) -> Option<Cmd> {
+        if key == Key::F7 && mods.is_none() {
+            return Some(Cmd::Rotate);
+        }
+        if key == Key::F6 && mods.is_none() {
+            return Some(Cmd::Flip);
+        }
         if mods.alt || mods.mac_cmd {
             return None;
         }
@@ -1616,17 +1821,17 @@ impl App {
             self.display()
         };
         let bar = self.sel.filter(|_| editing).map(|s| {
-            Bar::layout(
+            let place = if self.cfg.general.vertical_toolbar {
+                Bar::vertical
+            } else {
+                Bar::place
+            };
+            place(
                 screen,
                 s,
-                // The style row belongs to the selection while anything is
-                // picked: a picked rectangle has to be restyleable with the
-                // Move tool active, not only a picked text.
-                self.tool.uses_stroke()
-                    || self.pick.is_some()
-                    || self.style_is_text()
-                    || self.editing.is_some(),
-                self.show_color || self.tool == Tool::Text || self.editing.is_some(),
+                self.has_style(),
+                self.tool == Tool::Text || self.editing.is_some(),
+                self.preferred_side,
             )
         });
         let mut action = None;
@@ -1737,7 +1942,7 @@ impl App {
             return;
         }
         typing |= Self::typing(ctx);
-        let on_bar = |p| bar.as_ref().is_some_and(|b| b.panel.contains(p));
+        let on_bar = |p| bar.as_ref().is_some_and(|b| b.contains(p));
         if let Some(p) = ctx.pointer_hover_pos().filter(|p| !on_bar(*p)) {
             let cursor = match self.sel.and_then(|s| handle_at(s, p)) {
                 Some(0 | 7) => CursorIcon::ResizeNwSe,
@@ -1965,13 +2170,13 @@ impl App {
                         Stroke::new(*width as f32 / self.scale, c32(*color)),
                     ));
                 }
-                Ann::Blur { a, b } => {
+                Ann::Blur { a, b, .. } => {
                     let pos = |a: (i32, i32)| clip.min + vec2(a.0 as f32, a.1 as f32) / self.scale;
                     let rect = Rect::from_two_pos(pos(*a), pos(*b));
                     painter.rect_filled(rect, 1, ACCENT.gamma_multiply(0.25));
                     painter.rect_stroke(rect, 1, Stroke::new(1_f32, ACCENT), StrokeKind::Inside);
                 }
-                Ann::Pixelate { a, b } => {
+                Ann::Pixelate { a, b, level } => {
                     let pos = |a: (i32, i32)| clip.min + vec2(a.0 as f32, a.1 as f32) / self.scale;
                     let rect = Rect::from_two_pos(pos(*a), pos(*b));
                     painter.rect_filled(rect, 1, Color32::from_black_alpha(60));
@@ -1983,7 +2188,7 @@ impl App {
                     );
                     // Hint the mosaic pitch while the rectangle is small enough
                     // for a grid to stay readable and cheap.
-                    let step = editor::PIXELATE_BLOCK as f32 / self.scale;
+                    let step = editor::effect_size(true, *level) as f32 / self.scale;
                     if rect.width() <= 320. && rect.height() <= 320. && step >= 3. {
                         let grid = Stroke::new(1_f32, Color32::from_white_alpha(70));
                         let mut x = rect.left() + step;
@@ -2261,10 +2466,11 @@ mod tests {
         let screen = local(main, desktop, 1.);
         assert_eq!(app.display(), screen);
         let sel = app.sel.unwrap();
-        let bar = Bar::layout(screen, sel, true, false);
-        assert!(screen.contains_rect(bar.panel) && bar.panel.bottom() < sel.top());
+        assert!(app.cfg.general.vertical_toolbar);
+        let bar = Bar::vertical(screen, sel, true, false, None);
+        assert!(screen.contains_rect(bar.panel) && bar.main.left() > sel.right());
         assert!(out.shapes.iter().any(
-            |s| matches!(&s.shape,egui::Shape::Rect(r) if r.rect==bar.panel && r.fill==PANEL)
+            |s| matches!(&s.shape,egui::Shape::Rect(r) if r.rect==bar.main && r.fill==ui::Chrome::new(ctx.style().visuals.dark_mode).bg)
         ));
         let idx = BUTTONS
             .iter()
@@ -2277,6 +2483,17 @@ mod tests {
         assert_eq!(app.tool, Tool::Rect);
         assert_eq!(app.sel, Some(sel));
 
+        for vertical in [false, true] {
+            let place = if vertical { Bar::place } else { Bar::vertical };
+            let at = place(screen, sel, true, false, None).buttons[0].center();
+            let _ = frame(&mut app, vec![Event::PointerMoved(at)]);
+            let _ = frame(&mut app, vec![button(at, true)]);
+            let _ = frame(&mut app, vec![button(at, false)]);
+            assert_eq!(app.cfg.general.vertical_toolbar, vertical);
+            assert_eq!(app.sel, Some(sel));
+            assert_eq!(app.tool, Tool::Rect);
+            let _ = frame(&mut app, vec![]);
+        }
         // A selection spanning both monitors must still follow the larger
         // visible part, regardless of enumeration order or fractional DPI.
         for scale in [1., 1.25, 1.5] {
@@ -2894,6 +3111,72 @@ mod tests {
         assert_eq!(editor::bounds(&app.anns[0]), ((70, 40), (130, 100)));
     }
 
+    #[test]
+    fn classic_plus_effect_history_and_pixels() {
+        let mut a = Ann::Pixelate {
+            a: (0, 0),
+            b: (16, 16),
+            level: 1,
+        };
+        let src: Vec<u8> = (0..256).flat_map(|x| [x as u8, 0, 0, 255]).collect();
+        let mut raster = Vec::new();
+        for n in 0..3 {
+            assert!(set_style(&mut a, Style::Strength(n)));
+            assert_eq!(style_of(&a, Field::Strength), Some(Style::Strength(n)));
+            raster.push(editor::rasterize(&src, 16, 16, std::slice::from_ref(&a)));
+        }
+        assert_ne!(raster[0], raster[1]);
+        assert_ne!(raster[1], raster[2]);
+    }
+    #[test]
+    fn classic_plus_effect_undo_redo_and_context() {
+        let ctx = Context::default();
+        let v = Monitor {
+            left: 0,
+            top: 0,
+            width: 240,
+            height: 180,
+        };
+        let cap = Capture {
+            virt: v,
+            scale: 1.,
+            monitors: vec![crate::capture::CapturedMonitor {
+                monitor: v,
+                rgba: (0..240 * 180).flat_map(|x| [x as u8, 0, 0, 255]).collect(),
+            }],
+        };
+        let mut app = App::new(
+            &ctx,
+            cap,
+            Config::default(),
+            Locale::load("ru").unwrap(),
+            Some(v),
+        );
+        for tool in [Tool::Blur, Tool::Pixelate] {
+            app.apply(Cmd::Use(tool), &ctx);
+            app.apply(Cmd::Strength(1), &ctx);
+            app.press(pos2(20., 20.));
+            app.release(pos2(90., 90.), &ctx);
+            let before = app.image.as_ref().unwrap().pixels.clone();
+            app.apply(Cmd::Use(Tool::Move), &ctx);
+            app.press(pos2(43., 48.));
+            app.release(pos2(43., 48.), &ctx);
+            assert!(app.effect().is_some());
+            assert!(app.has_style());
+            app.apply(Cmd::Strength(2), &ctx);
+            let after = app.image.as_ref().unwrap().pixels.clone();
+            assert_ne!(before, after);
+            app.apply(Cmd::Undo, &ctx);
+            assert!(app.image.as_ref().unwrap().pixels == before);
+            app.apply(Cmd::Redo, &ctx);
+            assert!(app.image.as_ref().unwrap().pixels == after);
+        }
+        app.apply(Cmd::Use(Tool::Badge), &ctx);
+        assert!(!app.has_style());
+        app.apply(Cmd::Use(Tool::Text), &ctx);
+        assert!(app.has_style());
+        assert_eq!(app.key(Key::F6, egui::Modifiers::NONE), Some(Cmd::Flip));
+    }
     #[test]
     fn style_levels_reach_new_annotations_and_spare_old_ones() {
         let ctx = Context::default();

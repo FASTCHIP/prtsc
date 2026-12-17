@@ -91,7 +91,12 @@ impl OptionsApp {
         if changed || self.cfg.autostart {
             tray::set_autostart(self.cfg.autostart)?;
         }
-        if let Err(e) = self.cfg.save_to(&path) {
+        // The editor can rotate its toolbar while this window is open.
+        let mut cfg = self.cfg.clone();
+        if let Ok(current) = Config::load() {
+            cfg.general.vertical_toolbar = current.general.vertical_toolbar;
+        }
+        if let Err(e) = cfg.save_to(&path) {
             if changed {
                 tray::set_autostart(self.original_autostart)?;
             }

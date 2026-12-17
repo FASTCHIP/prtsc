@@ -275,14 +275,17 @@ fn ovf2010_text_and_overlays_at_extreme_corners_terminate() {
             color: [255, 255, 255, 255],
         },
         Ann::Blur {
+            level: 1,
             a: (i32::MIN, i32::MIN),
             b: (i32::MAX, i32::MAX),
         },
         Ann::Blur {
+            level: 1,
             a: (i32::MAX, i32::MIN),
             b: (i32::MIN, i32::MAX),
         },
         Ann::Pixelate {
+            level: 1,
             a: (i32::MIN, i32::MIN),
             b: (i32::MAX, i32::MAX),
         },
@@ -371,10 +374,12 @@ fn normal_scenarios() -> Vec<(&'static str, Vec<Ann>)> {
             "fills",
             vec![
                 Ann::Blur {
+                    level: 1,
                     a: (0, 0),
                     b: (60, 40),
                 },
                 Ann::Pixelate {
+                    level: 1,
                     a: (100, 60),
                     b: (159, 99),
                 },

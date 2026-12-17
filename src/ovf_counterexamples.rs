@@ -403,6 +403,7 @@ fn safe_pixelate_extreme_corners() {
     );
     assert_eq!(buf.len(), before.len());
     let _ = run(Ann::Pixelate {
+        level: 1,
         a: (i32::MIN, i32::MIN),
         b: (i32::MAX, i32::MAX),
     });
@@ -423,6 +424,7 @@ fn safe_blur_extreme_corners() {
     // rasterize's Blur branch clamps with i32::min/max/`max(0)` and converts to
     // u32; blur_rect adds with saturating_add. No i32 product anywhere.
     let _ = run(Ann::Blur {
+        level: 1,
         a: (i32::MIN, i32::MIN),
         b: (i32::MAX, i32::MAX),
     });

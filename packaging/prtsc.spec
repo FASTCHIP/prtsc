@@ -1,5 +1,5 @@
 Name:           prtsc
-Version:        0.2.3
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Offline screenshot and annotation tool
 
@@ -15,7 +15,7 @@ Source0:        %{name}-%{version}.tar.gz
 %description
 prtsc is a local screenshot tool for X11.
 Region and fullscreen capture, annotation editor (pen, line, arrow,
-rectangle, marker, text, circle, blur), save / copy, tray icon,
+rectangle, marker, text, circle, blur, pixelation, numbered markers), save / copy, tray icon,
 global hotkeys, 51 sets of toolbar labels, autostart option.
 
 %prep
@@ -36,6 +36,9 @@ install -Dm644 packaging/%{name}.desktop %{buildroot}%{_datadir}/applications/%{
 %{_datadir}/applications/%{name}.desktop
 
 %changelog
+* Fri Dec 18 2026 FASTCHIP - 0.3.0-1
+- Default to a vertical toolbar; switch orientation with F7 and side with F6.
+- Add contextual controls for colour, stroke, text, blur and pixelation.
 * Mon Dec 14 2026 FASTCHIP - 0.2.3-1
 - Remove printing and the editor folder button. Keep folder access in the tray.
 * Mon Dec 14 2026 FASTCHIP - 0.2.2-1
