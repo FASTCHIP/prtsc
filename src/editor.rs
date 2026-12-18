@@ -116,24 +116,26 @@ fn arrow_head_reach(width: f64) -> f64 {
     0.42 * (10.0 + 3.0 * width)
 }
 
+fn point_bounds(pts: &[(i32, i32)]) -> ((i32, i32), (i32, i32)) {
+    let mut it = pts.iter();
+    match it.next() {
+        None => ((0, 0), (0, 0)),
+        Some(first) => it.fold((*first, *first), |(lo, hi), q| {
+            (
+                (lo.0.min(q.0), lo.1.min(q.1)),
+                (hi.0.max(q.0), hi.1.max(q.1)),
+            )
+        }),
+    }
+}
+
 /// Axis-aligned extent of an annotation, normalised so `min <= max` on both
 /// axes even when the gesture was dragged right-to-left or bottom-up.
 pub fn bounds(ann: &Ann) -> ((i32, i32), (i32, i32)) {
     let norm =
         |a: (i32, i32), b: (i32, i32)| ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
     match ann {
-        Ann::Pen { pts, .. } | Ann::Marker { pts, .. } => {
-            let mut it = pts.iter();
-            match it.next() {
-                None => ((0, 0), (0, 0)),
-                Some(first) => it.fold((*first, *first), |(lo, hi), q| {
-                    (
-                        (lo.0.min(q.0), lo.1.min(q.1)),
-                        (hi.0.max(q.0), hi.1.max(q.1)),
-                    )
-                }),
-            }
-        }
+        Ann::Pen { pts, .. } | Ann::Marker { pts, .. } => point_bounds(pts),
         Ann::Line { a, b, .. }
         | Ann::Arrow { a, b, .. }
         | Ann::Rect { a, b, .. }
@@ -188,9 +190,12 @@ pub fn hit(ann: &Ann, p: (i32, i32), slack: u32) -> bool {
     let tol = slack as f64;
     match ann {
         Ann::Pen { pts, width, .. } | Ann::Marker { pts, width, .. } => {
-            let r = (*width as f64 / 2.0 + tol).powi(2);
-            let ends = || pts.first().is_some_and(|q| seg_dist2(*q, *q, p) <= r);
-            pts.windows(2).any(|w| seg_dist2(w[0], w[1], p) <= r) || ends()
+            // Include the antialiased edge without enlarging the existing drag tolerance.
+            let r = (f64::from(*width) * 0.5 + tol)
+                .max(f64::from(*width / 2) + 1.0)
+                .powi(2);
+            let ends = || pts.first().is_some_and(|q| seg_dist2(*q, *q, p) < r);
+            pts.windows(2).any(|w| seg_dist2(w[0], w[1], p) < r) || ends()
         }
         Ann::Line { a, b, width, .. } | Ann::Arrow { a, b, width, .. } => {
             let r = f64::from(*width / 2) + 1.0 + tol;
@@ -540,8 +545,6 @@ fn covered(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, mut color: [u8; 4
     }
 }
 
-/// Scan the narrow band around a capsule, not its full bounding rectangle.
-/// Swapping axes on steep slopes keeps the walk bounded by visible pixels.
 fn smooth_line(
     buf: &mut [u8],
     w: usize,
@@ -550,6 +553,21 @@ fn smooth_line(
     b: (i32, i32),
     width: u32,
     color: [u8; 4],
+) {
+    scan_capsule(w, h, a, b, width, |x, y, f| {
+        covered(buf, w, h, x, y, color, f)
+    });
+}
+
+/// Scan the narrow band around a capsule, not its full bounding rectangle.
+/// Swapping axes on steep slopes keeps the walk bounded by visible pixels.
+fn scan_capsule(
+    w: usize,
+    h: usize,
+    a: (i32, i32),
+    b: (i32, i32),
+    width: u32,
+    mut visit: impl FnMut(i32, i32, f64),
 ) {
     let steep = (i64::from(a.1) - i64::from(b.1)).abs() > (i64::from(a.0) - i64::from(b.0)).abs();
     let swap = |(x, y)| if steep { (y, x) } else { (x, y) };
@@ -573,7 +591,61 @@ fn smooth_line(
             let p = (x as i32, y as i32);
             let coverage = limit - seg_dist2(a, b, p).sqrt();
             let (px, py) = swap(p);
-            covered(buf, w, h, px, py, color, coverage);
+            if coverage > 0. {
+                visit(px, py, coverage.min(1.));
+            }
+        }
+    }
+}
+
+/// A gesture deposits ink once, even at joins, retraces and crossings.
+/// Keep one alpha byte per pixel in the clipped stroke box, not a full RGBA image.
+fn freehand(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    pts: &[(i32, i32)],
+    width: u32,
+    mut color: [u8; 4],
+) {
+    let Some(&first) = pts.first() else {
+        return;
+    };
+    if color[3] == 0 {
+        return;
+    }
+    if pts.len() <= 2 {
+        smooth_line(buf, w, h, first, *pts.last().unwrap(), width, color);
+        return;
+    }
+    let ((x0, y0), (x1, y1)) = point_bounds(pts);
+    let pad = i64::from(width / 2);
+    let clip = |v: i32, d: i64, n: usize| (i64::from(v) + d).clamp(0, n as i64) as usize;
+    let left = clip(x0, -pad, w);
+    let top = clip(y0, -pad, h);
+    let right = clip(x1, pad + 1, w);
+    let bottom = clip(y1, pad + 1, h);
+    if left >= right || top >= bottom {
+        return;
+    }
+    let stride = right - left;
+    let mut mask = vec![0u8; stride * (bottom - top)];
+    let alpha = f64::from(color[3]);
+    for pair in pts.windows(2) {
+        scan_capsule(w, h, pair[0], pair[1], width, |x, y, f| {
+            let opacity = (alpha * f).round() as u8;
+            if opacity != 0 {
+                let index = (y as usize - top) * stride + (x as usize - left);
+                mask[index] = mask[index].max(opacity);
+            }
+        });
+    }
+    for (dy, row) in mask.chunks_exact(stride).enumerate() {
+        for (dx, &a) in row.iter().enumerate() {
+            if a != 0 {
+                color[3] = a;
+                put_px(buf, w, h, (left + dx) as i32, (top + dy) as i32, color);
+            }
         }
     }
 }
@@ -787,46 +859,11 @@ pub fn rasterize_owned(mut buf: Vec<u8>, w: u32, h: u32, anns: &[Ann]) -> Vec<u8
     for a in anns {
         match a {
             Ann::Pen { pts, color, width } | Ann::Marker { pts, color, width } => {
-                let stroke = |pixels: &mut [u8], ink| {
-                    if let [p] = pts.as_slice() {
-                        draw_disc(
-                            pixels,
-                            w as usize,
-                            h as usize,
-                            p.0,
-                            p.1,
-                            (*width / 2) as i32,
-                            ink,
-                        );
-                    }
-                    for p in pts.windows(2) {
-                        draw_line(
-                            pixels, w as usize, h as usize, p[0].0, p[0].1, p[1].0, p[1].1, *width,
-                            ink,
-                        );
-                    }
-                };
+                let mut ink = *color;
                 if matches!(a, Ann::Marker { .. }) {
-                    // Composite once per stroke, not once per overlapping brush stamp.
-                    let mut mask = vec![0; buf.len()];
-                    stroke(&mut mask, [255; 4]);
-                    for (dst, m) in buf
-                        .as_chunks_mut::<4>()
-                        .0
-                        .iter_mut()
-                        .zip(mask.as_chunks::<4>().0)
-                    {
-                        if m[3] > 0 {
-                            let a = u32::from(color[3].min(110));
-                            for i in 0..3 {
-                                dst[i] = ((u32::from(color[i]) * a + u32::from(dst[i]) * (255 - a))
-                                    / 255) as u8;
-                            }
-                        }
-                    }
-                } else {
-                    stroke(&mut buf, *color);
+                    ink[3] = ink[3].min(110);
                 }
+                freehand(&mut buf, w as usize, h as usize, pts, *width, ink);
             }
             Ann::Blur { a, b, level } => {
                 let x = a.0.min(b.0).max(0) as u32;
@@ -1627,6 +1664,84 @@ mod tests {
         );
     }
 
+    #[cfg(test)]
+    mod freehand_tests {
+        use super::*;
+        #[test]
+        fn retraces_and_subdivision_do_not_change_a_single_stroke() {
+            let base = vec![255; 96 * 64 * 4];
+            let a = (10, 10);
+            let b = (80, 50);
+            let mid = (45, 30);
+            for marker in [false, true] {
+                for width in if marker { MARKER_WIDTHS } else { STROKE_WIDTHS } {
+                    let make = |pts| {
+                        let color = [0, 0, 0, 255];
+                        if marker {
+                            Ann::Marker { pts, width, color }
+                        } else {
+                            Ann::Pen { pts, width, color }
+                        }
+                    };
+                    let ann = make(vec![a, b]);
+                    let render = |ann: &Ann| rasterize(&base, 96, 64, std::slice::from_ref(ann));
+                    let plain = render(&ann);
+                    for points in [vec![b, a], vec![a, mid, b], vec![a, b, b, a, b]] {
+                        assert!(plain == render(&make(points)));
+                    }
+                    let min = if marker { 145 } else { 0 };
+                    let mut partial = 0;
+                    for (i, p) in plain.as_chunks::<4>().0.iter().enumerate() {
+                        assert!(p[0] >= min);
+                        assert_eq!(p[3], 255);
+                        if p[0] != 255 {
+                            assert!(hit(&ann, ((i % 96) as i32, (i / 96) as i32), 0));
+                            if p[0] > min {
+                                partial += 1;
+                            }
+                        }
+                    }
+                    assert!(partial > 30);
+                    if marker {
+                        let crossing = make(vec![a, b, (80, 10), (10, 50)]);
+                        let index = 4 * (30 * 96 + 45);
+                        assert_eq!(render(&crossing)[index], 145);
+                        assert!(rasterize(&base, 96, 64, &[ann, crossing])[index] < 145);
+                    }
+                }
+            }
+        }
+        #[test]
+        fn clipped_and_repeated_dots_share_the_same_edge() {
+            let base = vec![255; 32 * 32 * 4];
+            for point in [(0, 0), (31, 31), (-2, 16), (15, 15), (i32::MIN, i32::MAX)] {
+                let dot = |n| {
+                    rasterize(
+                        &base,
+                        32,
+                        32,
+                        &[Ann::Pen {
+                            pts: vec![point; n],
+                            width: 7,
+                            color: [0, 0, 0, 255],
+                        }],
+                    )
+                };
+                assert!(dot(0) == base);
+                assert!(dot(1) == dot(2) && dot(2) == dot(3));
+            }
+            let extreme = Ann::Marker {
+                pts: vec![(i32::MIN, i32::MIN), (0, 0), (i32::MAX, i32::MAX)],
+                width: u32::MAX,
+                color: [0, 0, 0, 255],
+            };
+            assert!(rasterize(&base, 32, 32, &[extreme])
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [145, 145, 145, 255]));
+        }
+    }
     #[test]
     fn stroke_and_marker_levels_paint_their_width() {
         let bg = [255, 255, 255, 255];

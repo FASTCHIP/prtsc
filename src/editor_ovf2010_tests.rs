@@ -8,8 +8,8 @@
 //!
 //! * extreme corners never panic and never spin (the ink is clipped or absent);
 //! * ordinary coordinates match the approved raster fixtures. Shapes and
-//!   edges include fractional coverage; strokes and fills retain the original
-//!   pre-overflow-fix digests.
+//!   edges use fractional coverage, as do freehand strokes. The fill digest
+//!   remains unchanged.
 
 use super::*;
 
@@ -430,7 +430,7 @@ fn normal_scenarios() -> Vec<(&'static str, Vec<Ann>)> {
 }
 
 const EXPECTED: &[(&str, u64)] = &[
-    ("strokes", 0xac86_5522_96d8_f0f8),
+    ("strokes", 0xd306_bd09_c536_895d),
     ("shapes", 0x4252_acc3_a3e0_604c),
     ("fills", 0x21b0_02db_77c8_0a99),
     ("edges", 0x943a_e3a9_06b2_e3e0),
