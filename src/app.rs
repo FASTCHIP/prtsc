@@ -594,9 +594,14 @@ impl App {
             .unwrap_or_else(|| self.bounds())
     }
     fn refresh(&mut self, ctx: &Context) {
-        self.image = None;
+        let previous = self.image.take();
         if let Some(m) = self.area().filter(|_| !self.anns.is_empty()) {
-            let pixels = editor::rasterize(&self.cap.crop(m), m.width, m.height, &self.anns);
+            let buf = previous
+                .filter(|im| im.area.width == m.width && im.area.height == m.height)
+                .map(|im| im.pixels)
+                .unwrap_or_default();
+            let pixels =
+                editor::rasterize_owned(self.cap.crop_into(m, buf), m.width, m.height, &self.anns);
             let tiles = Tiles::new(ctx, &pixels, m.width as usize, m.height as usize);
             self.image = Some(FrameImage {
                 area: m,
@@ -754,7 +759,7 @@ impl App {
         let pixels = if let Some(im) = self.image.as_ref().filter(|im| im.area == m) {
             &im.pixels
         } else {
-            raw = editor::rasterize(&self.cap.crop(m), m.width, m.height, &self.anns);
+            raw = editor::rasterize_owned(self.cap.crop(m), m.width, m.height, &self.anns);
             &raw
         };
         let saved = match cmd {
@@ -1362,8 +1367,9 @@ impl App {
             // One gesture, one step: the whole slide enters the journal here
             // and nowhere else, so undo puts the annotation back where the
             // press found it.
+            // motion() already refreshed the final position, even on a release
+            // without a preceding PointerMoved. Settling only changes history.
             self.settle_move();
-            self.refresh(ctx);
             ctx.request_repaint();
             return;
         }
@@ -2045,6 +2051,9 @@ impl App {
             };
             ctx.set_cursor_icon(cursor);
         }
+        // Slides are absolute offsets from the original press. Only the last
+        // position matters, unlike freehand strokes which need every sample.
+        let mut pending_slide = None;
         for e in ctx.input(|i| i.events.clone()) {
             match e {
                 Event::PointerButton {
@@ -2053,6 +2062,10 @@ impl App {
                     pressed,
                     ..
                 } => {
+                    // Release carries the authoritative final position.
+                    if let Some(last) = pending_slide.take().filter(|_| pressed) {
+                        self.motion(last, ctx);
+                    }
                     if pressed {
                         if !on_bar(pos) {
                             self.press(pos);
@@ -2061,9 +2074,8 @@ impl App {
                         self.release(pos, ctx);
                     }
                 }
-                Event::PointerMoved(pos) if self.drag.is_some() || self.moving.is_some() => {
-                    self.motion(pos, ctx)
-                }
+                Event::PointerMoved(pos) if self.moving.is_some() => pending_slide = Some(pos),
+                Event::PointerMoved(pos) if self.drag.is_some() => self.motion(pos, ctx),
                 Event::Key {
                     key,
                     modifiers,
@@ -2112,6 +2124,9 @@ impl App {
                 }
                 _ => {}
             }
+        }
+        if let Some(last) = pending_slide {
+            self.motion(last, ctx);
         }
         if let Some(cmd) = action {
             self.apply(cmd, ctx);
@@ -2930,6 +2945,89 @@ mod tests {
 
     /// A 240×180 screen with one monitor and no selection: the stage the Move
     /// tool gestures below play on.
+    #[test]
+    fn slide_batch_preserves_release_cancel_and_export_pixels() {
+        let (ctx, mut app) = stage();
+        app.sel = Some(app.bounds());
+        app.tool = Tool::Rect;
+        app.press(pos2(30., 40.));
+        app.release(pos2(110., 120.), &ctx);
+        let original = app.image.as_ref().unwrap().pixels.clone();
+        let buf = app.image.as_ref().unwrap().pixels.as_ptr();
+        let drag = |app: &mut App, release: bool| {
+            let mut events: Vec<_> = (0..8)
+                .map(|j| Event::PointerMoved(pos2(40. + j as f32, 80.)))
+                .collect();
+            if release {
+                events.push(Event::PointerButton {
+                    pos: pos2(63., 80.),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: app.sel,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.frame(ctx, None),
+            );
+            let m = app.area().unwrap();
+            let im = app.image.as_ref().unwrap();
+            assert_eq!(im.pixels.as_ptr(), buf);
+            assert_eq!(
+                im.pixels,
+                editor::rasterize(&app.cap.crop(m), m.width, m.height, &app.anns)
+            );
+        };
+        app.tool = Tool::Move;
+        app.press(pos2(30., 80.));
+        drag(&mut app, false);
+        assert_eq!(editor::bounds(&app.anns[0]).0 .0, 47);
+        assert!(app.escape(&ctx));
+        assert_eq!(app.image.as_ref().unwrap().pixels, original);
+        app.press(pos2(30., 80.));
+        drag(&mut app, true);
+        assert_eq!(editor::bounds(&app.anns[0]).0 .0, 63);
+        let moved = app.image.as_ref().unwrap().pixels.clone();
+        assert_ne!(original, moved);
+        app.apply(Cmd::Undo, &ctx);
+        assert_eq!(app.image.as_ref().unwrap().pixels, original);
+        app.apply(Cmd::Redo, &ctx);
+        assert_eq!(app.image.as_ref().unwrap().pixels, moved);
+    }
+
+    #[test]
+    fn freehand_keeps_every_sample_in_a_frame() {
+        for tool in [Tool::Pen, Tool::Marker] {
+            let (ctx, mut app) = stage();
+            app.sel = Some(app.bounds());
+            app.tool = tool;
+            app.press(pos2(30., 40.));
+            let events = vec![
+                Event::PointerMoved(pos2(40., 80.)),
+                Event::PointerMoved(pos2(80., 40.)),
+            ];
+            let _ = ctx.run(
+                egui::RawInput {
+                    screen_rect: app.sel,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| app.frame(ctx, None),
+            );
+            app.release(pos2(110., 120.), &ctx);
+            match &app.anns[0] {
+                Ann::Pen { pts, .. } | Ann::Marker { pts, .. } => {
+                    assert_eq!(pts, &[(30, 40), (40, 80), (80, 40), (110, 120)])
+                }
+                _ => panic!("expected a freehand stroke"),
+            }
+        }
+    }
+
     fn stage() -> (Context, App) {
         let ctx = Context::default();
         let v = Monitor {

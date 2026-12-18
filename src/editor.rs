@@ -697,7 +697,11 @@ fn draw_text(
 /// instead of being indexed: every drawing primitive bounds-checks `x`/`y`
 /// against `w`/`h` only, so a short buffer would panic mid-stroke.
 pub fn rasterize(base: &[u8], w: u32, h: u32, anns: &[Ann]) -> Vec<u8> {
-    let mut buf = base.to_vec();
+    rasterize_owned(base.to_vec(), w, h, anns)
+}
+
+/// Paint directly onto an owned crop; the capture itself remains immutable.
+pub fn rasterize_owned(mut buf: Vec<u8>, w: u32, h: u32, anns: &[Ann]) -> Vec<u8> {
     let expected = u64::from(w)
         .checked_mul(u64::from(h))
         .and_then(|n| n.checked_mul(4));
