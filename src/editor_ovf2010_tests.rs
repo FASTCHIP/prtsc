@@ -7,11 +7,9 @@
 //! pins two things:
 //!
 //! * extreme corners never panic and never spin (the ink is clipped or absent);
-//! * ordinary coordinates still produce exactly the bytes they produced before
-//!   the fix, digit for digit.
-//!
-//! The digest test is a regression latch: its expected values were captured
-//! from the build *before* the arithmetic fix (see journal.md).
+//! * ordinary coordinates match the approved raster fixtures. Shapes and
+//!   edges include fractional coverage; strokes and fills retain the original
+//!   pre-overflow-fix digests.
 
 use super::*;
 
@@ -433,13 +431,13 @@ fn normal_scenarios() -> Vec<(&'static str, Vec<Ann>)> {
 
 const EXPECTED: &[(&str, u64)] = &[
     ("strokes", 0xac86_5522_96d8_f0f8),
-    ("shapes", 0xd1b1_509b_aaae_eecf),
+    ("shapes", 0x4252_acc3_a3e0_604c),
     ("fills", 0x21b0_02db_77c8_0a99),
-    ("edges", 0x030d_8f58_27a7_d42e),
+    ("edges", 0x943a_e3a9_06b2_e3e0),
 ];
 
 #[test]
-fn ovf2010_normal_coordinates_keep_the_pre_fix_bytes() {
+fn ovf2010_normal_coordinates_match_raster_fixtures() {
     let got: Vec<(&str, u64)> = normal_scenarios()
         .into_iter()
         .map(|(name, anns)| (name, digest(&run(&anns), 0xcbf2_9ce4_8422_2325)))

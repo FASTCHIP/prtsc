@@ -193,8 +193,8 @@ pub fn hit(ann: &Ann, p: (i32, i32), slack: u32) -> bool {
             pts.windows(2).any(|w| seg_dist2(w[0], w[1], p) <= r) || ends()
         }
         Ann::Line { a, b, width, .. } | Ann::Arrow { a, b, width, .. } => {
-            let r = *width as f64 / 2.0 + tol;
-            let shaft = seg_dist2(*a, *b, p) <= r * r;
+            let r = f64::from(*width / 2) + 1.0 + tol;
+            let shaft = seg_dist2(*a, *b, p) < r * r;
             // An arrow's barbs leave the shaft's band by design, so the shaft
             // test alone makes the head — the thickest, most obvious part of
             // the gesture — unselectable. A disc at the tip covers it.
@@ -202,6 +202,9 @@ pub fn hit(ann: &Ann, p: (i32, i32), slack: u32) -> bool {
                 let (dx, dy) = (p.0 as f64 - b.0 as f64, p.1 as f64 - b.1 as f64);
                 let reach = arrow_head_reach(*width as f64);
                 dx * dx + dy * dy <= reach * reach
+                    || arrow_tips(*a, *b, *width)
+                        .iter()
+                        .any(|tip| seg_dist2(*b, *tip, p) < r * r)
             };
             shaft || head
         }
@@ -234,13 +237,18 @@ pub fn hit(ann: &Ann, p: (i32, i32), slack: u32) -> bool {
             );
             let rx = ((hi.0 as f64 - lo.0 as f64) / 2.0).max(0.5);
             let ry = ((hi.1 as f64 - lo.1 as f64) / 2.0).max(0.5);
-            let nx = (p.0 as f64 - cx) / rx;
-            let ny = (p.1 as f64 - cy) / ry;
-            let band = (*width as f64 / 2.0 + tol) / rx.min(ry);
-            // No `inside(bounds)` gate: half the stroke is painted outside the
-            // bounding box, so the annulus distance alone decides, exactly as
-            // for the rectangle above.
-            ((nx * nx + ny * ny).sqrt() - 1.0).abs() <= band
+            // A pixel is pickable if its square intersects the painted ring,
+            // including fractional coverage along its inner and outer edges.
+            let d = ((f64::from(p.0) - cx).abs(), (f64::from(p.1) - cy).abs());
+            let half = f64::from(*width / 2) + 0.5 + tol;
+            let inside =
+                |x: f64, y: f64, rx: f64, ry: f64| (x / rx).powi(2) + (y / ry).powi(2) <= 1.;
+            inside(
+                (d.0 - 0.5).max(0.),
+                (d.1 - 0.5).max(0.),
+                rx + half,
+                ry + half,
+            ) && (rx <= half || ry <= half || !inside(d.0 + 0.5, d.1 + 0.5, rx - half, ry - half))
         }
         Ann::Blur { .. } | Ann::Pixelate { .. } => {
             let (lo, hi) = bounds(ann);
@@ -524,14 +532,55 @@ fn draw_rect_outline(
     draw_line(buf, w, h, x1, y0, x1, y1, width, c);
 }
 
-/// Upper bound on the segment count of one ellipse outline.
-///
-/// `steps` is eight per pixel of radius, so a radius past ~2.7e8 saturates the
-/// i32 cast to `i32::MAX` and the outline loop never finishes. 65_536 keeps
-/// every ellipse up to an 8192 px radius on exactly the old schedule and only
-/// shortens outlines far larger than any image.
-const ELLIPSE_STEP_CAP: i64 = 65_536;
+/// Blend the covered fraction once per pixel. Keep zero coverage a true no-op.
+fn covered(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, mut color: [u8; 4], coverage: f64) {
+    color[3] = (f64::from(color[3]) * coverage.clamp(0., 1.)).round() as u8;
+    if color[3] != 0 {
+        put_px(buf, w, h, x, y, color);
+    }
+}
 
+/// Scan the narrow band around a capsule, not its full bounding rectangle.
+/// Swapping axes on steep slopes keeps the walk bounded by visible pixels.
+fn smooth_line(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    a: (i32, i32),
+    b: (i32, i32),
+    width: u32,
+    color: [u8; 4],
+) {
+    let steep = (i64::from(a.1) - i64::from(b.1)).abs() > (i64::from(a.0) - i64::from(b.0)).abs();
+    let swap = |(x, y)| if steep { (y, x) } else { (x, y) };
+    let (cols, rows) = if steep { (h, w) } else { (w, h) };
+    let (mut a, mut b) = (swap(a), swap(b));
+    if a.0 > b.0 {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let dx = f64::from(b.0) - f64::from(a.0);
+    let slope = (f64::from(b.1) - f64::from(a.1)) / dx.max(1.);
+    // Existing brush sizes are odd and centred on integer pixels.
+    let limit = f64::from(width / 2) + 1.;
+    let band = limit * (1. + slope * slope).sqrt();
+    let start = (f64::from(a.0) - limit).max(0.) as usize;
+    let end = ((f64::from(b.0) + limit).ceil() as usize).min(cols);
+    for x in start..end {
+        let mid = f64::from(a.1) + (x as f64 - f64::from(a.0)).clamp(0., dx) * slope;
+        let low = (mid - band).floor().max(0.) as usize;
+        let high = ((mid + band).ceil() as usize).min(rows);
+        for y in low..high {
+            let p = (x as i32, y as i32);
+            let coverage = limit - seg_dist2(a, b, p).sqrt();
+            let (px, py) = swap(p);
+            covered(buf, w, h, px, py, color, coverage);
+        }
+    }
+}
+
+/// Integrate the horizontal extent of the ring across eight subpixel rows.
+/// Clip before walking the spans; even extreme coordinates cost at most
+/// eight passes over the visible canvas, with no supersampled framebuffer.
 fn draw_ellipse_outline(
     buf: &mut [u8],
     w: usize,
@@ -539,42 +588,63 @@ fn draw_ellipse_outline(
     a: (i32, i32),
     b: (i32, i32),
     width: u32,
-    c: [u8; 4],
+    color: [u8; 4],
 ) {
-    // i64 before the casts: `a.0 + b.0` and `a.0 - b.0` overflow i32 when the
-    // corners sit at opposite ends of the space, and `abs(i32::MIN)` panics
-    // even when nothing else overflows.
-    let cx = ((i64::from(a.0) + i64::from(b.0)) / 2) as f64;
-    let cy = ((i64::from(a.1) + i64::from(b.1)) / 2) as f64;
-    let rx = ((i64::from(a.0) - i64::from(b.0)).abs() / 2) as f64;
-    let ry = ((i64::from(a.1) - i64::from(b.1)).abs() / 2) as f64;
-    if rx < 1.0 || ry < 1.0 {
+    let axis = |p: i32, q: i32| {
+        (
+            (f64::from(p) + f64::from(q)) * 0.5,
+            (f64::from(p) - f64::from(q)).abs() * 0.5,
+        )
+    };
+    let (cx, rx) = axis(a.0, b.0);
+    let (cy, ry) = axis(a.1, b.1);
+    if rx < 1. || ry < 1. || w == 0 || h == 0 {
         return;
     }
-    // An ellipse whose ink cannot reach the image is skipped: the stroke is at
-    // most `width` wide, so a box padded by that much that still misses the
-    // framebuffer has no pixel to paint.
-    let pad = f64::from(width) + 2.0;
-    if cx + rx + pad < 0.0
-        || cx - rx - pad >= w as f64
-        || cy + ry + pad < 0.0
-        || cy - ry - pad >= h as f64
-    {
-        return;
-    }
-    let steps = ((rx.max(ry) * 8.0) as i64).clamp(64, ELLIPSE_STEP_CAP);
-    let mut prev: Option<(i32, i32)> = None;
-    for i in 0..=steps {
-        let t = i as f64 * 2.0 * std::f64::consts::PI / steps as f64;
-        let x = (cx + rx * t.cos()).round() as i32;
-        let y = (cy + ry * t.sin()).round() as i32;
-        if let Some(p) = prev {
-            draw_line(buf, w, h, p.0, p.1, x, y, width, c);
+    let half = f64::from(width / 2) + 0.5;
+    let (ox, oy) = (rx + half, ry + half);
+    let (ix, iy) = (rx - half, ry - half);
+    const N: usize = 8;
+    for y in ((cy - oy).floor() as usize)..((cy + oy + 1.) as usize).min(h) {
+        let mut spans = [(0., 0.); N];
+        let mut near = ox;
+        let mut far = 0_f64;
+        for (i, span) in spans.iter_mut().enumerate() {
+            let dy = (y as f64 - cy + (i as f64 + 0.5) / N as f64 - 0.5).abs();
+            if dy >= oy {
+                continue;
+            }
+            let extent = |r: f64, s: f64| r * (1. - (dy / s) * (dy / s)).max(0.).sqrt();
+            let outer = extent(ox, oy);
+            let inner = if ix > 0. && dy < iy {
+                extent(ix, iy)
+            } else {
+                0.
+            };
+            *span = (inner, outer);
+            near = near.min(inner);
+            far = far.max(outer);
         }
-        prev = Some((x, y));
+        if far == 0. {
+            continue;
+        }
+        // Each pixel is visited once, including where the two sides meet.
+        let split = (cx.ceil() as usize).min(w);
+        let left =
+            ((cx - far - 0.5).ceil() as usize)..((cx - near + 0.5).ceil() as usize).min(split);
+        let right = ((cx + near - 0.5).ceil() as usize).max(split)
+            ..((cx + far + 0.5).ceil() as usize).min(w);
+        for x in left.chain(right) {
+            let d = (x as f64 - cx).abs();
+            let overlap = |radius: f64| ((d + 0.5).min(radius) - (d - 0.5).max(-radius)).max(0.);
+            let sum: f64 = spans
+                .iter()
+                .map(|&(inner, outer)| overlap(outer) - overlap(inner))
+                .sum();
+            covered(buf, w, h, x as i32, y as i32, color, sum / N as f64);
+        }
     }
 }
-
 fn draw_arrow(
     buf: &mut [u8],
     w: usize,
@@ -584,8 +654,14 @@ fn draw_arrow(
     width: u32,
     c: [u8; 4],
 ) {
-    draw_line(buf, w, h, a.0, a.1, b.0, b.1, width, c);
-    // head: two lines back from b at +-25 deg
+    smooth_line(buf, w, h, a, b, width, c);
+    for tip in arrow_tips(a, b, width) {
+        smooth_line(buf, w, h, b, tip, width, c);
+    }
+}
+
+fn arrow_tips(a: (i32, i32), b: (i32, i32), width: u32) -> [(i32, i32); 2] {
+    // head: two lines back from b at ±31 degrees
     // i64 difference: `b.0 - a.0` overflows i32 for corners at opposite ends of
     // the space, and the head only needs the direction anyway.
     let dx = (i64::from(b.0) - i64::from(a.0)) as f64;
@@ -594,23 +670,16 @@ fn draw_arrow(
     let ux = dx / len;
     let uy = dy / len;
     let hl = (10.0 + 3.0 * width as f64) as i32;
-    for ang in [2.6f64, -2.6f64] {
+    [2.6f64, -2.6f64].map(|ang| {
         let cos = ang.cos();
         let sin = ang.sin();
         let hx = (ux * cos - uy * sin) * hl as f64;
         let hy = (ux * sin + uy * cos) * hl as f64;
-        draw_line(
-            buf,
-            w,
-            h,
-            b.0,
-            b.1,
-            (b.0 as f64 + hx) as i32,
-            (b.1 as f64 + hy) as i32,
-            width,
-            c,
-        );
-    }
+        (
+            (f64::from(b.0) + hx).round() as i32,
+            (f64::from(b.1) + hy).round() as i32,
+        )
+    })
 }
 
 /// System font for text annotations (best effort).
@@ -653,7 +722,9 @@ fn draw_text(
     }) else {
         return;
     };
-    let mut x = pos.0;
+    // Keep fractional advances until glyph placement, not one truncation per letter.
+    let mut x = f64::from(pos.0);
+    let mut previous = None;
     // The click point is the top of the text's line box, the same convention
     // the live preview uses (`Align2::LEFT_TOP`). A baseline sits one ascent
     // below that top, so the cap height of "H" only matters as a fallback when
@@ -667,6 +738,11 @@ fn draw_text(
     // opposite side of the image instead of simply landing out of bounds.
     let baseline = pos.1.saturating_add(ascent);
     for ch in text.chars() {
+        if let Some(left) = previous {
+            x += f64::from(font.horizontal_kern(left, ch, size as f32).unwrap_or(0.));
+        }
+        previous = Some(ch);
+        let pen = x.round() as i32;
         let (metrics, bitmap) = font.rasterize(ch, size as f32);
         let gw = metrics.width;
         let gh = metrics.height;
@@ -677,7 +753,7 @@ fn draw_text(
                     continue;
                 }
                 // bitmap row 0 = top; y-up offsets from baseline
-                let px = x.saturating_add(metrics.xmin).saturating_add(xx as i32);
+                let px = pen.saturating_add(metrics.xmin).saturating_add(xx as i32);
                 let py = baseline
                     .saturating_sub(metrics.ymin)
                     .saturating_sub(gh as i32 - 1)
@@ -687,7 +763,7 @@ fn draw_text(
                 put_px(buf, w, h, px, py, cc);
             }
         }
-        x = x.saturating_add(metrics.advance_width as i32);
+        x += f64::from(metrics.advance_width);
     }
 }
 
@@ -771,9 +847,9 @@ pub fn rasterize_owned(mut buf: Vec<u8>, w: u32, h: u32, anns: &[Ann]) -> Vec<u8
                 pixelate_rgba(&mut buf, w, h, *a, *b, effect_size(true, *level))
             }
             Ann::Badge { pos, number, color } => draw_badge(&mut buf, w, h, *pos, *number, *color),
-            Ann::Line { a, b, color, width } => draw_line(
-                &mut buf, w as usize, h as usize, a.0, a.1, b.0, b.1, *width, *color,
-            ),
+            Ann::Line { a, b, color, width } => {
+                smooth_line(&mut buf, w as usize, h as usize, *a, *b, *width, *color)
+            }
             Ann::Arrow { a, b, color, width } => {
                 draw_arrow(&mut buf, w as usize, h as usize, *a, *b, *width, *color)
             }
@@ -1444,6 +1520,111 @@ mod tests {
         }
         let moved_out = rasterize(&base, w, h, &moved);
         assert_ne!(out, moved_out);
+    }
+
+    #[test]
+    fn antialiasing_is_reversible_and_all_visible_ink_is_pickable() {
+        let color = [0, 0, 0, 255];
+        let base = vec![255; 96 * 96 * 4];
+        for width in STROKE_WIDTHS {
+            for (a, b) in [
+                ((8, 13), (85, 56)),
+                ((72, 87), (38, 6)),
+                ((-12, 9), (64, 78)),
+            ] {
+                let line = |a, b| Ann::Line { a, b, width, color };
+                let ellipse = |a, b| Ann::Circle { a, b, width, color };
+                for shape in [line(a, b), ellipse(a, b), Ann::Arrow { a, b, width, color }] {
+                    let pixels = rasterize(&base, 96, 96, std::slice::from_ref(&shape));
+                    let mut partial = 0;
+                    for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                        if p[0] == 255 {
+                            continue;
+                        }
+                        if p[0] != 0 {
+                            partial += 1;
+                        }
+                        assert_eq!(p[3], 255);
+                        assert!(
+                            hit(&shape, ((i % 96) as i32, (i / 96) as i32), 0),
+                            "{shape:?} at {i}"
+                        );
+                    }
+                    assert!(partial > 15, "missing smooth edge: {shape:?}");
+                    let reverse = match shape {
+                        Ann::Line { .. } => line(b, a),
+                        Ann::Circle { .. } => ellipse(b, a),
+                        _ => continue,
+                    };
+                    assert!(pixels == rasterize(&base, 96, 96, &[reverse]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ellipse_preserves_half_pixel_symmetry_and_clear_centre() {
+        let im = rasterize(
+            &vec![255; 100 * 80 * 4],
+            100,
+            80,
+            &[Ann::Circle {
+                a: (6, 13),
+                b: (93, 66),
+                width: 3,
+                color: [0, 0, 0, 255],
+            }],
+        );
+        let sample = |x: usize, y: usize| im[(y * 100 + x) * 4];
+        for y in 0..80 {
+            for x in 0..100 {
+                assert_eq!(sample(x, y), sample(99 - x, y));
+                assert_eq!(sample(x, y), sample(x, 79 - y));
+            }
+        }
+        assert_eq!(sample(50, 40), 255);
+        assert_eq!(sample(50, 13), 0);
+    }
+
+    #[test]
+    fn fractional_advances_do_not_accumulate_truncation() {
+        let Some(path) = font_path() else { return };
+        let font = fontdue::Font::from_bytes(
+            std::fs::read(path).unwrap(),
+            fontdue::FontSettings::default(),
+        )
+        .unwrap();
+        let size = 25;
+        let draw = |text: &str| {
+            let buf = rasterize(
+                &vec![255; 1000 * 60 * 4],
+                1000,
+                60,
+                &[Ann::Text {
+                    pos: (4, 1),
+                    text: text.into(),
+                    color: [0, 0, 0, 255],
+                    size,
+                }],
+            );
+            buf.as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p[0] != 255)
+                .map(|(i, _)| i % 1000)
+                .max()
+                .unwrap()
+        };
+        let step = f64::from(font.metrics('ш', size as f32).advance_width)
+            + f64::from(
+                font.horizontal_kern('ш', 'ш', size as f32)
+                    .unwrap_or_default(),
+            );
+        assert_eq!(
+            draw(&"ш".repeat(25)) - draw("ш"),
+            (24. * step).round() as usize
+        );
     }
 
     #[test]
