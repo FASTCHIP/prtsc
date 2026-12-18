@@ -1,5 +1,5 @@
 Name:           prtsc
-Version:        0.3.1
+Version:        0.4.0
 Release:        1%{?dist}
 Summary:        Offline screenshot and annotation tool
 
@@ -36,6 +36,9 @@ install -Dm644 packaging/%{name}.desktop %{buildroot}%{_datadir}/applications/%{
 %{_datadir}/applications/%{name}.desktop
 
 %changelog
+* Fri Dec 18 2026 FASTCHIP - 0.4.0-1
+- Reduce preview memory and texture uploads while moving annotations.
+- Smooth strokes and shapes, improve text spacing and marker opacity.
 * Fri Dec 18 2026 FASTCHIP - 0.3.1-1
 - Fix monitor selection, settings updates, hotkey reload and X11 clipboard handling.
 * Fri Dec 18 2026 FASTCHIP - 0.3.0-1

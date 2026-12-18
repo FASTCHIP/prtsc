@@ -6,24 +6,26 @@
 
 Программа работает локально. Не требует аккаунта, не загружает снимки на сервер и не собирает телеметрию.
 
-**Скачать 0.3.1:** [Установщик Windows](https://github.com/FASTCHIP/prtsc/releases/download/v0.3.1/prtsc-setup-0.3.1.exe) · [EXE без установки](https://github.com/FASTCHIP/prtsc/releases/download/v0.3.1/prtsc.exe) · [RPM для РЕД ОС](https://github.com/FASTCHIP/prtsc/releases/download/v0.3.1/prtsc-0.3.1-1.red80.x86_64.rpm) · [Все версии](https://github.com/FASTCHIP/prtsc/releases)
+**Скачать 0.4.0:** [Установщик Windows](https://github.com/FASTCHIP/prtsc/releases/download/v0.4.0/prtsc-setup-0.4.0.exe) · [EXE без установки](https://github.com/FASTCHIP/prtsc/releases/download/v0.4.0/prtsc.exe) · [RPM для РЕД ОС](https://github.com/FASTCHIP/prtsc/releases/download/v0.4.0/prtsc-0.4.0-1.red80.x86_64.rpm) · [Все версии](https://github.com/FASTCHIP/prtsc/releases)
 
-[Что нового в 0.3.1](https://github.com/FASTCHIP/prtsc/releases/tag/v0.3.1) · [Исходники](https://github.com/FASTCHIP/prtsc/releases/download/v0.3.1/prtsc-0.3.1.tar.gz) · [Контрольные суммы SHA-256](https://github.com/FASTCHIP/prtsc/releases/download/v0.3.1/SHA256SUMS.txt)
+[Что нового в 0.4.0](https://github.com/FASTCHIP/prtsc/releases/tag/v0.4.0) · [Исходники](https://github.com/FASTCHIP/prtsc/releases/download/v0.4.0/prtsc-0.4.0.tar.gz) · [Контрольные суммы SHA-256](https://github.com/FASTCHIP/prtsc/releases/download/v0.4.0/SHA256SUMS.txt)
 
 ![Редактор prtsc: время отправления выделено рамкой, стрелка указывает на платформу, номер брони пикселизирован](docs/screenshots/editor.png)
 
-*Редактор prtsc 0.3.1 в РЕД ОС 8. Данные поездки вымышлены. В готовый снимок попадёт только область внутри рамки, без панели инструментов.*
+*Редактор prtsc 0.4.0 в РЕД ОС 8. Данные поездки вымышлены. В готовый снимок попадёт только область внутри рамки, без панели инструментов.*
 
 [Установка](#установка) · [Разметка](#разметка) · [Сохранение](#сохранение) · [Настройки](#настройки) · [Горячие клавиши](#горячие-клавиши) · [Сборка](#сборка)
 
+**В версии 0.4.0** перемещение разметки на больших снимках стало быстрее. Линии, стрелки, эллипсы и штрихи получили сглаженные края. Маркер не темнеет на пересечениях одного штриха.
+
 ## Установка
 
-**Windows.** Запустите `prtsc-setup-0.3.1.exe` для установки в профиль пользователя. Если установка не нужна, достаточно `prtsc.exe`. Оба варианта используют один профиль настроек.
+**Windows.** Запустите `prtsc-setup-0.4.0.exe` для установки в профиль пользователя. Если установка не нужна, достаточно `prtsc.exe`. Оба варианта используют один профиль настроек.
 
 **РЕД ОС 8.** Откройте терминал в папке со скачанным RPM и выполните:
 
 ```sh
-sudo dnf install ./prtsc-0.3.1-1.red80.x86_64.rpm
+sudo dnf install ./prtsc-0.4.0-1.red80.x86_64.rpm
 ```
 
 Для захвата в Linux нужен **X11**. Нативный захват в Wayland не поддерживается.
@@ -130,8 +132,8 @@ Windows: `ISCC.exe installer\prtsc.iss` после сборки `target\release\
 РЕД ОС 8: установите `rpm-build`, подготовьте кеш Cargo под тем же пользователем и из корня Git-репозитория выполните:
 
 ```sh
-git archive --format=tar.gz --prefix=prtsc-0.3.1/ -o prtsc-0.3.1.tar.gz HEAD
-rpmbuild -ta prtsc-0.3.1.tar.gz
+git archive --format=tar.gz --prefix=prtsc-0.4.0/ -o prtsc-0.4.0.tar.gz HEAD
+rpmbuild -ta prtsc-0.4.0.tar.gz
 ```
 
 Лицензия проекта — [MIT](LICENSE). Условия распространения библиотек и встроенных шрифтов собраны в [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
