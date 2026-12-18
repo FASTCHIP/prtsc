@@ -65,7 +65,7 @@ pub enum SaveMode {
     Ask,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(default)]
 pub struct Hotkeys {
     /// e.g. "Print", "Ctrl+Print", "Alt+Print"; empty string = disabled
@@ -195,6 +195,75 @@ impl Config {
         let txt = toml::to_string_pretty(self).map_err(io::Error::other)?;
         atomic_write(p, txt.as_bytes())
     }
+    /// Serialize the read/modify/replace sequence, not just the final rename.
+    pub fn update(change: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<()> {
+        let path = Self::path();
+        Self::update_at(&path, Self::load, change)
+    }
+    fn update_at(
+        path: &Path,
+        load: impl FnOnce() -> io::Result<Self>,
+        change: impl FnOnce(&mut Self) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Missing profile folder"))?;
+        fs::create_dir_all(dir)?;
+        let guard = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("settings.lock"))?;
+        let start = std::time::Instant::now();
+        loop {
+            match guard.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock)
+                    if start.elapsed() < std::time::Duration::from_millis(800) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let mut current = load()?;
+        change(&mut current)?;
+        current.save_to(path)
+    }
+    pub fn merge_options(&mut self, old: &Self, new: &Self) {
+        macro_rules! fields {
+            ($($($name:ident).+),+) => {
+                $(if old.$($name).+ != new.$($name).+ {
+                    self.$($name).+.clone_from(&new.$($name).+);
+                })+
+            };
+        }
+        // The toolbar orientation belongs to the editor, never to the options dialog.
+        fields!(
+            general.language,
+            general.auto_copy,
+            general.theme,
+            general.text_percent,
+            general.auto_close,
+            general.save_mode,
+            general.show_bubbles,
+            general.system_notifications,
+            general.capture_cursor,
+            general.keep_selection,
+            general.last_saved_dir,
+            formats.format,
+            formats.jpeg_quality,
+            optimize,
+            autostart,
+            hotkeys.main,
+            hotkeys.save_fullscreen,
+            hotkeys.copy_fullscreen,
+            hotkeys.main_enabled,
+            hotkeys.save_fullscreen_enabled,
+            hotkeys.copy_fullscreen_enabled
+        );
+    }
     pub fn effective_language(&self) -> String {
         if !self.general.language.is_empty() {
             return self.general.language.clone();
@@ -254,4 +323,46 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         return result;
     }
     Err(io::Error::other("temporary files busy"))
+}
+#[test]
+fn concurrent_profile_updates_preserve_other_fields() {
+    let dir = std::env::temp_dir().join(format!("prtsc-update-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("config.toml");
+    let initial = Config::default();
+    initial.save_to(&path).unwrap();
+    let mut options = initial.clone();
+    options.general.text_percent = 125;
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            barrier.wait();
+            Config::update_at(
+                &path,
+                || Config::read_from(&path),
+                |c| {
+                    c.general.vertical_toolbar = false;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        });
+        barrier.wait();
+        Config::update_at(
+            &path,
+            || Config::read_from(&path),
+            |c| {
+                c.merge_options(&initial, &options);
+                Ok(())
+            },
+        )
+        .unwrap();
+    });
+    let c = Config::read_from(&path).unwrap();
+    assert!(!c.general.vertical_toolbar);
+    assert_eq!(c.general.text_percent, 125);
+    fs::write(&path, "[broken").unwrap();
+    assert!(Config::update_at(&path, || Config::read_from(&path), |_| Ok(())).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[broken");
+    fs::remove_dir_all(dir).unwrap();
 }

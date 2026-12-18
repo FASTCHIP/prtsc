@@ -1,6 +1,73 @@
 //! X11 native layout (visual depth and physical bits per pixel may differ).
 use super::{Capture, CapturedMonitor, Monitor};
 use x11rb::{connection::Connection, image::Image, protocol::xfixes::ConnectionExt};
+// Root pixels are captured once. Monitor boundaries are independent of that buffer.
+pub fn displays(root: Monitor) -> Vec<Monitor> {
+    query_displays()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.fits(root))
+        .fold(Vec::new(), |mut list, m| {
+            if !list.contains(&m) {
+                list.push(m);
+            }
+            list
+        })
+}
+fn query_displays() -> Option<Vec<Monitor>> {
+    use x11rb::protocol::randr::ConnectionExt as _;
+    let (conn, n) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots[n].root;
+    let v = conn.randr_query_version(1, 5).ok()?.reply().ok()?;
+    let version = (v.major_version, v.minor_version);
+    if version >= (1, 5) {
+        if let Some(reply) = conn
+            .randr_get_monitors(root, true)
+            .ok()
+            .and_then(|c| c.reply().ok())
+        {
+            if !reply.monitors.is_empty() {
+                return Some(
+                    reply
+                        .monitors
+                        .into_iter()
+                        .map(|m| Monitor {
+                            left: m.x.into(),
+                            top: m.y.into(),
+                            width: m.width.into(),
+                            height: m.height.into(),
+                        })
+                        .collect(),
+                );
+            }
+        }
+    }
+    if version < (1, 3) {
+        return None;
+    }
+    let res = conn
+        .randr_get_screen_resources_current(root)
+        .ok()?
+        .reply()
+        .ok()?;
+    let mut result = Vec::new();
+    for id in res.crtcs {
+        let c = conn
+            .randr_get_crtc_info(id, res.config_timestamp)
+            .ok()?
+            .reply()
+            .ok()?;
+        if c.mode != 0 {
+            result.push(Monitor {
+                left: c.x.into(),
+                top: c.y.into(),
+                width: c.width.into(),
+                height: c.height.into(),
+            });
+        }
+    }
+    Some(result)
+}
 fn channel(v: u32, mask: u32) -> u8 {
     if mask == 0 {
         return 0;

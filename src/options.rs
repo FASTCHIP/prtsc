@@ -12,7 +12,7 @@ struct Recording {
 }
 struct OptionsApp {
     cfg: Config,
-    original_autostart: bool,
+    original: Config,
     locale: Locale,
     tab: usize,
     logo: Option<egui::TextureHandle>,
@@ -76,7 +76,7 @@ impl OptionsApp {
     fn new(cfg: Config, locale: Locale) -> Self {
         Self {
             unavailable: tray::unavailable(&cfg.hotkeys),
-            original_autostart: cfg.autostart,
+            original: cfg.clone(),
             cfg,
             locale,
             tab: 0,
@@ -86,26 +86,32 @@ impl OptionsApp {
         }
     }
     fn save(&self) -> io::Result<()> {
-        let path = Config::path();
-        let changed = self.original_autostart != self.cfg.autostart;
-        if changed || self.cfg.autostart {
-            tray::set_autostart(self.cfg.autostart)?;
-        }
-        // The editor can rotate its toolbar while this window is open.
-        let mut cfg = self.cfg.clone();
-        if let Ok(current) = Config::load() {
-            cfg.general.vertical_toolbar = current.general.vertical_toolbar;
-        }
-        if let Err(e) = cfg.save_to(&path) {
-            if changed {
-                tray::set_autostart(self.original_autostart)?;
+        let mut rollback = None;
+        let result = Config::update(|current| {
+            let before = current.autostart;
+            current.merge_options(&self.original, &self.cfg);
+            tray::validate(&current.hotkeys).map_err(|_| io::Error::other("Invalid shortcuts"))?;
+            if before != current.autostart || current.autostart {
+                tray::set_autostart(current.autostart)?;
+                if before != current.autostart {
+                    rollback = Some(before);
+                }
             }
-            return Err(e);
+            if !current.general.keep_selection {
+                if let Err(e) = std::fs::remove_file(Config::config_dir().join("selection.toml")) {
+                    if e.kind() != io::ErrorKind::NotFound {
+                        return Err(e);
+                    }
+                }
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            if let Some(previous) = rollback {
+                tray::set_autostart(previous)?;
+            }
         }
-        if !self.cfg.general.keep_selection {
-            let _ = std::fs::remove_file(Config::config_dir().join("selection.toml"));
-        }
-        Ok(())
+        result
     }
     fn assign(&mut self, idx: usize, s: String) {
         let h = &mut self.cfg.hotkeys;

@@ -586,6 +586,53 @@ impl Bar {
         extra_row: bool,
         preferred: Option<bool>,
     ) -> Self {
+        if screen.width() >= 220.
+            && screen.width() < 320.
+            && screen.height() >= 170.
+            && screen.height() < 240.
+        {
+            // Standard rows leave no room for an input field: pack into three instead.
+            let pitch = (screen.height() - 148.).max(0.) / 3.;
+            let pitch = pitch.clamp(20., 30.);
+            let stride = ((screen.width() - 20.) / 7.).min(38.);
+            let w = stride * 7. + 12.;
+            let h = pitch * 3. + 8.;
+            let above = preferred.unwrap_or(sel.center().y > screen.center().y);
+            let x = screen.center().x - w / 2.;
+            let y = if above {
+                screen.top() + 3.
+            } else {
+                screen.bottom() - 3. - h
+            };
+            let main = Rect::from_min_size(pos2(x, y), vec2(w, h));
+            let buttons = std::array::from_fn(|i| {
+                Rect::from_min_size(
+                    main.min + vec2(7. + (i % 7) as f32 * stride, 5. + (i / 7) as f32 * pitch),
+                    vec2(stride - 2., pitch - 2.),
+                )
+            });
+            let ph = (screen.height() - h - 44.).min(78.);
+            let py = if above {
+                main.bottom() + 3.
+            } else {
+                main.top() - 3. - ph
+            };
+            let props = Rect::from_min_size(pos2(x, py), vec2(w, ph));
+            let extra = extra_row.then(|| {
+                Rect::from_min_size(
+                    pos2(
+                        x,
+                        if above {
+                            props.bottom() + 3.
+                        } else {
+                            props.top() - 35.
+                        },
+                    ),
+                    vec2(w, 32.),
+                )
+            });
+            return Self::assemble(main, buttons, Some(props), extra, above, style_row);
+        }
         let cols = if screen.width() >= BUTTONS.len() as f32 * 38. + 40. {
             BUTTONS.len()
         } else {
@@ -687,7 +734,13 @@ impl Bar {
         let count = BUTTONS.len();
         let available = (screen.height() - 22.).max(1.);
         let single = available >= count as f32 * 34. + 20.;
-        let rows = if single {
+        let compact = screen.width() < 320.
+            && screen.height() < 240.
+            && screen.width() >= 220.
+            && screen.height() >= 170.;
+        let rows = if compact {
+            count.div_ceil(3)
+        } else if single {
             count
         } else {
             let capacity = ((available / 38.) as usize).clamp(1, count - 1);
@@ -697,7 +750,8 @@ impl Bar {
         let gaps = if single { 20. } else { 0. };
         let pitch = ((available - gaps) / rows as f32).min(38.);
         let h = rows as f32 * pitch + gaps + 12.;
-        let w = cols as f32 * 38. + 12.;
+        let stride = if compact { 30. } else { 38. };
+        let w = cols as f32 * stride + 12.;
         let left_space = sel.left() - screen.left();
         let right_space = screen.right() - sel.right();
         let left = preferred.unwrap_or(right_space < w + 16. && left_space > right_space);
@@ -724,10 +778,10 @@ impl Bar {
             Rect::from_min_size(
                 main.min
                     + vec2(
-                        7. + (i / rows) as f32 * 38.,
+                        7. + (i / rows) as f32 * stride,
                         7. + (i % rows) as f32 * pitch + gap,
                     ),
-                vec2(36., pitch - 2.),
+                vec2(stride - 2., pitch - 2.),
             )
         });
         let (lo, hi) = if left {
@@ -788,9 +842,10 @@ impl Bar {
             }
             if narrow {
                 let mut a = line;
-                a.max.y = a.top() + 32.;
+                let gap = (line.height() - 4.) / 2.;
+                a.max.y = a.top() + gap;
                 palette = Some(a);
-                line.min.y += 36.;
+                line.min.y += gap + 4.;
             }
             let sw = if narrow {
                 line.width()
@@ -1024,6 +1079,20 @@ mod tests {
     /// Selector presence must match the fit rule, not merely "never crashed":
     /// a test that only ever sees `None` would pass with the row removed.
     #[test]
+    fn tiny_screen_keeps_text_and_properties() {
+        let screen = Rect::from_min_size(pos2(0., 0.), vec2(240., 180.));
+        for layout in [Bar::place, Bar::vertical] {
+            for side in [Some(true), Some(false)] {
+                let b = layout(screen, screen, true, true, side);
+                assert!(screen.contains_rect(b.panel));
+                assert!(b.extra.unwrap().width() >= 90.);
+                assert!(b.style_cells().iter().all(Option::is_some));
+                assert!(!b.main.intersects(b.props.unwrap()));
+                assert!(!b.extra.unwrap().intersects(b.props.unwrap()));
+            }
+        }
+    }
+    #[test]
     fn vertical_rail_stays_visible() {
         for (w, h) in [
             (300., 250.),
@@ -1104,8 +1173,8 @@ mod tests {
         assert!(shown(150., 372., false), "150x372 without palette");
         // 96-133 px: two columns, cells fall below 22 px.
         assert!(!shown(120., 500., false), "120x500 without palette");
-        // A 300 px wide screen only 205 px tall cannot hold the taller panel.
-        assert!(!shown(300., 205., true), "300x205 with palette");
+        // Compact rows preserve the selector and text field together.
+        assert!(shown(300., 205., true), "300x205 with palette");
         // All buttons fit in one row on a wide screen.
         assert!(shown(1280., 200., true), "1280x200 with palette");
         // Never invent a row that was not requested.

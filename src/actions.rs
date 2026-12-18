@@ -244,7 +244,6 @@ pub fn copy_to_clipboard(rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
 // On X11 a live selection owner is required even after the editor closes.
 #[cfg(target_os = "linux")]
 pub fn copy_to_clipboard(rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
-    use std::io::Read;
     use std::process::{Command, Stdio};
     check(rgba, w, h).map_err(|e| e.to_string())?;
     let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
@@ -254,19 +253,70 @@ pub fn copy_to_clipboard(rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| e.to_string())?;
-    let mut input = child.stdin.take().ok_or("stdin")?;
-    let mut output = child.stdout.take().ok_or("stdout")?;
+    transfer(&mut child, rgba, w, h, std::time::Duration::from_secs(12)).inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
-    encode(&mut input, rgba, w, h, &Config::default()).map_err(|e| e.to_string())?;
-    drop(input);
-    let mut ack = [0u8; 1];
-    output.read_exact(&mut ack).map_err(|e| e.to_string())?;
-    if ack[0] != 1 {
-        return Err("Clipboard unavailable".into());
-    }
     Ok(())
+}
+#[cfg(target_os = "linux")]
+fn transfer(
+    child: &mut std::process::Child,
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    use std::io::Read;
+    let mut input = child.stdin.take().ok_or("stdin")?;
+    let mut output = child.stdout.take().ok_or("stdout")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let result = encode(&mut input, rgba, w, h, &Config::default());
+            drop(input);
+            let mut ack = [0];
+            let result = result
+                .and_then(|_| output.read_exact(&mut ack))
+                .map_err(|e| e.to_string())
+                .and_then(|_| {
+                    if ack == [1] {
+                        Ok(())
+                    } else {
+                        Err("Clipboard unavailable".to_owned())
+                    }
+                });
+            let _ = tx.send(result);
+        });
+        rx.recv_timeout(timeout).unwrap_or_else(|_| {
+            let _ = child.kill();
+            Err("Clipboard timeout".into())
+        })
+    })
+}
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn clipboard_timeout_stops_unresponsive_receiver() {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("sleep")
+        .arg("30")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = transfer(
+        &mut child,
+        &[0; 4],
+        1,
+        1,
+        std::time::Duration::from_millis(100),
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(result, Err("Clipboard timeout".into()));
 }
 #[cfg(target_os = "linux")]
 pub fn own_clipboard() -> Result<(), Box<dyn std::error::Error>> {

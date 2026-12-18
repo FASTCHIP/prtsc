@@ -287,6 +287,8 @@ fn run_overlay(cli: &Cli, cfg: config::Config, locale: i18n::Locale) -> ExitCode
         None => app::previous(&cfg),
     };
     let v = cap.virt;
+    #[cfg(target_os = "linux")]
+    let displays = capture::displays(v);
     let k = cap.scale.max(0.5);
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -303,13 +305,10 @@ fn run_overlay(cli: &Cli, cfg: config::Config, locale: i18n::Locale) -> ExitCode
             "prtsc — Capture",
             opts,
             Box::new(move |cc| {
-                Ok(Box::new(app::App::new(
-                    &cc.egui_ctx,
-                    cap,
-                    cfg,
-                    locale,
-                    demo,
-                )))
+                let editor = app::App::new(&cc.egui_ctx, cap, cfg, locale, demo);
+                #[cfg(target_os = "linux")]
+                let editor = editor.with_displays(displays);
+                Ok(Box::new(editor))
             }),
         )
         .map_err(|e| e.to_string()),

@@ -114,6 +114,9 @@ fn configure(h: HWND, cfg: &Config, nid: &mut NOTIFYICONDATAW, l: &Locale) {
     unsafe {
         SetWindowLongPtrW(h, GWLP_USERDATA, mask);
     }
+    update_tip(cfg, nid, l, &failed);
+}
+fn update_tip(cfg: &Config, nid: &mut NOTIFYICONDATAW, l: &Locale, failed: &[String]) {
     let msg = if !failed.is_empty() {
         format!(
             "{}: {}",
@@ -239,6 +242,7 @@ pub fn run(cfg: Config, mut loc: Locale) -> Result<(), String> {
             ..std::mem::zeroed()
         };
         let mut modified = fs::metadata(Config::path()).and_then(|m| m.modified()).ok();
+        let mut registered = cfg.hotkeys.clone();
         configure(h, &cfg, &mut nid, &loc);
         if Shell_NotifyIconW(NIM_ADD, &nid) == 0 {
             DestroyWindow(h);
@@ -270,7 +274,18 @@ pub fn run(cfg: Config, mut loc: Locale) -> Result<(), String> {
                         if let Some(lang) = Locale::load(&c.effective_language()) {
                             loc = lang;
                         }
-                        configure(h, &c, &mut nid, &loc);
+                        if registered != c.hotkeys {
+                            configure(h, &c, &mut nid, &loc);
+                            registered = c.hotkeys.clone();
+                        } else {
+                            let failed: Vec<_> = entries(&registered)
+                                .into_iter()
+                                .enumerate()
+                                .filter(|(i, _)| last_mask & (1 << i) != 0)
+                                .map(|(_, (s, _))| label(s))
+                                .collect();
+                            update_tip(&c, &mut nid, &loc, &failed);
+                        }
                         Shell_NotifyIconW(NIM_MODIFY, &nid);
                         let mask = GetWindowLongPtrW(h, GWLP_USERDATA);
                         if mask != 0 && mask != last_mask && c.general.system_notifications {

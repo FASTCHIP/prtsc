@@ -81,4 +81,4 @@ pub use win::capture;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::capture;
+pub use linux::{capture, displays};

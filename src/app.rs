@@ -331,7 +331,16 @@ struct FrameImage {
     tiles: Tiles,
     area: Monitor,
 }
+#[cfg(target_os = "linux")]
+struct ClipboardJob {
+    result: std::sync::mpsc::Receiver<Result<(), String>>,
+    saved: Option<PathBuf>,
+    area: Monitor,
+}
 pub struct App {
+    displays: Vec<Monitor>,
+    #[cfg(target_os = "linux")]
+    clipboard: Option<ClipboardJob>,
     cap: Capture,
     scale: f32,
     background: Vec<(Monitor, Tiles)>,
@@ -510,6 +519,9 @@ impl App {
             cap,
             scale,
             background,
+            displays: Vec::new(),
+            #[cfg(target_os = "linux")]
+            clipboard: None,
             sel,
             drag: None,
             cfg,
@@ -548,11 +560,29 @@ impl App {
     fn bounds(&self) -> Rect {
         local(self.cap.virt, self.cap.virt, self.scale)
     }
+    #[cfg(any(test, target_os = "linux"))]
+    fn set_displays(&mut self, displays: Vec<Monitor>) {
+        self.displays = displays;
+    }
+    #[cfg(target_os = "linux")]
+    pub fn with_displays(mut self, displays: Vec<Monitor>) -> Self {
+        self.set_displays(displays);
+        self
+    }
+    fn screens(&self) -> impl Iterator<Item = Rect> + '_ {
+        self.displays
+            .iter()
+            .chain(
+                self.background
+                    .iter()
+                    .filter(|_| self.displays.is_empty())
+                    .map(|(m, _)| m),
+            )
+            .map(|m| local(*m, self.cap.virt, self.scale))
+    }
     fn display(&self) -> Rect {
         let sel = self.sel.unwrap_or_else(|| self.bounds());
-        self.background
-            .iter()
-            .map(|(m, _)| local(*m, self.cap.virt, self.scale))
+        self.screens()
             // Diagonally disjoint rectangles have TWO negative extents in
             // egui. Their product is positive, but they share no pixels.
             .filter_map(|screen| {
@@ -603,9 +633,9 @@ impl App {
                 self.preferred_side = None;
                 self.cfg.general.vertical_toolbar = !self.cfg.general.vertical_toolbar;
                 #[cfg(not(test))]
-                if let Err(e) = Config::load().and_then(|mut latest| {
+                if let Err(e) = Config::update(|latest| {
                     latest.general.vertical_toolbar = self.cfg.general.vertical_toolbar;
-                    latest.save_to(&Config::path())
+                    Ok(())
                 }) {
                     self.status = Some(format!(
                         "{}: {e}",
@@ -727,10 +757,7 @@ impl App {
             raw = editor::rasterize(&self.cap.crop(m), m.width, m.height, &self.anns);
             &raw
         };
-        let l = &self.locale;
-        let copy = || actions::copy_to_clipboard(pixels, m.width, m.height);
-        let mut partial = None;
-        let (notice, msg) = match cmd {
+        let saved = match cmd {
             Cmd::Save | Cmd::SaveAs => {
                 let path = match dest {
                     Some((p, replace)) => {
@@ -740,22 +767,59 @@ impl App {
                 }
                 .map_err(|e| e.to_string())?;
                 self.last_folder = path.parent().map(|p| p.to_owned());
-                if self.cfg.general.auto_copy {
-                    partial = copy().err();
-                }
-                let notice = if partial.is_some() {
-                    Notice::CopyFailed
-                } else {
-                    Notice::saved(self.cfg.general.auto_copy)
-                };
-                (notice, format!("{}: {}", notice.text(l), path.display()))
+                Some(path)
             }
-            Cmd::Copy => {
-                copy()?;
-                (Notice::Copied, Notice::Copied.text(l).to_owned())
-            }
-
+            Cmd::Copy => None,
             _ => unreachable!(),
+        };
+        if saved.is_none() || self.cfg.general.auto_copy {
+            #[cfg(target_os = "linux")]
+            {
+                let (tx, result) = std::sync::mpsc::channel();
+                let bytes = pixels.to_vec();
+                let wake = ctx.clone();
+                let started = std::thread::Builder::new().spawn(move || {
+                    let _ = tx.send(actions::copy_to_clipboard(&bytes, m.width, m.height));
+                    wake.request_repaint();
+                });
+                if let Err(e) = started {
+                    return self.finish_export(m, saved, Err(e.to_string()), ctx);
+                }
+                self.clipboard = Some(ClipboardJob {
+                    result,
+                    saved,
+                    area: m,
+                });
+                return Ok(());
+            }
+            #[cfg(windows)]
+            {
+                let result = actions::copy_to_clipboard(pixels, m.width, m.height);
+                return self.finish_export(m, saved, result, ctx);
+            }
+        }
+        self.finish_export(m, saved, Ok(()), ctx)
+    }
+    fn finish_export(
+        &mut self,
+        m: Monitor,
+        saved: Option<PathBuf>,
+        result: Result<(), String>,
+        ctx: &Context,
+    ) -> Result<(), String> {
+        let l = &self.locale;
+        let mut partial = None;
+        let (notice, msg) = if let Some(path) = saved {
+            partial = result.err();
+            let notice = if partial.is_some() {
+                Notice::CopyFailed
+            } else {
+                Notice::saved(self.cfg.general.auto_copy)
+            };
+            (notice, format!("{}: {}", notice.text(l), path.display()))
+        } else {
+            result?;
+            (Notice::Copied, Notice::Copied.text(l).to_owned())
         };
         crate::desktop::notify(&self.cfg, l, notice);
         // Once the export succeeded, never offer to repeat it because a secondary action failed.
@@ -1794,6 +1858,33 @@ impl App {
             }
             return;
         }
+        #[cfg(target_os = "linux")]
+        if let Some(job) = self.clipboard.take() {
+            use std::sync::mpsc::TryRecvError;
+            let outcome = match job.result.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    self.clipboard = Some(ClipboardJob {
+                        result: job.result,
+                        saved: job.saved.clone(),
+                        area: job.area,
+                    });
+                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    None
+                }
+                Err(TryRecvError::Disconnected) => Some(Err("Clipboard unavailable".to_owned())),
+                Ok(result) => Some(result),
+            };
+            if let Some(result) = outcome {
+                if let Err(e) = self.finish_export(job.area, job.saved, result, ctx) {
+                    self.status = Some(self.locale.error_text(&e).to_string());
+                }
+                ctx.request_repaint();
+            }
+        }
+        #[cfg(target_os = "linux")]
+        let busy = self.clipboard.is_some();
+        #[cfg(windows)]
+        let busy = false;
         let k = ctx.pixels_per_point().max(0.5);
         if !self.sized || (k - self.scale).abs() > 0.001 {
             let area = self.area();
@@ -1810,12 +1901,7 @@ impl App {
         let editing = self.sel.is_some() && matches!(self.drag, None | Some(Drag::Draw));
         let screen = if self.sel.is_none() {
             ctx.pointer_hover_pos()
-                .and_then(|p| {
-                    self.background
-                        .iter()
-                        .map(|(m, _)| local(*m, self.cap.virt, k))
-                        .find(|r| r.contains(p))
-                })
+                .and_then(|p| self.screens().find(|r| r.contains(p)))
                 .unwrap_or_else(|| self.display())
         } else {
             self.display()
@@ -1908,7 +1994,7 @@ impl App {
                     );
                 }
                 if let Some(b) = &bar {
-                    ui.add_enabled_ui(self.save_dialog.is_none(), |u| {
+                    ui.add_enabled_ui(!busy && self.save_dialog.is_none(), |u| {
                         action = self.bar(u, b);
                     });
                 }
@@ -1939,6 +2025,9 @@ impl App {
                     ctx.request_repaint();
                 }
             }
+            return;
+        }
+        if busy {
             return;
         }
         typing |= Self::typing(ctx);
@@ -2494,12 +2583,25 @@ mod tests {
             assert_eq!(app.tool, Tool::Rect);
             let _ = frame(&mut app, vec![]);
         }
+        // One X11 root texture, two distinct active outputs and a gap below the right one.
+        app.background = vec![(desktop, Tiles(vec![]))];
+        app.set_displays(vec![main, right]);
+        let edge = Rect::from_min_size(pos2(2200., 1320.), vec2(350., 119.));
+        app.sel = Some(edge);
+        assert_eq!(app.display(), screen);
+        for side in [None, Some(true), Some(false)] {
+            for layout in [Bar::vertical, Bar::place] {
+                let bar = layout(app.display(), edge, true, true, side);
+                assert!(screen.contains_rect(bar.panel));
+                assert!(bar.buttons.iter().all(|r| screen.contains_rect(*r)));
+            }
+        }
         // A selection spanning both monitors must still follow the larger
         // visible part, regardless of enumeration order or fractional DPI.
         for scale in [1., 1.25, 1.5] {
             app.scale = scale;
             for _ in 0..2 {
-                app.background.reverse();
+                app.displays.reverse();
                 for (left, top, expected) in
                     [(150, 1320, main), (2200, 900, main), (2500, 900, right)]
                 {

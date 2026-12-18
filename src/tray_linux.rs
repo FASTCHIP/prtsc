@@ -191,9 +191,11 @@ fn main_loop(mut cfg: Config, locale: Locale) -> ResultX<()> {
             check = Instant::now() + Duration::from_millis(750);
             children.reap();
             if let Some(new) = reload(&mut modified) {
+                if cfg.hotkeys != new.hotkeys {
+                    keys = grabs(&c, root, &new)?;
+                    children.failure_mask = grab_failures(&new.hotkeys, &keys);
+                }
                 cfg = new;
-                keys = grabs(&c, root, &cfg)?;
-                children.failure_mask = grab_failures(&cfg.hotkeys, &keys);
             }
             if children.failure_mask != last_mask {
                 if children.failure_mask != 0 {
