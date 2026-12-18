@@ -286,12 +286,81 @@ struct Sliding {
 struct Tiles(Vec<(TextureHandle, Rect)>);
 impl Tiles {
     fn new(ctx: &Context, rgba: &[u8], w: usize, h: usize) -> Self {
+        Self::build(ctx, rgba, w, h, None)
+    }
+
+    // The unedited capture is already painted underneath. Upload only the
+    // parts that can contain ink, but sample from the fully composited RGBA
+    // so overlapping effects and annotation order match the exported pixels.
+    fn preview(ctx: &Context, rgba: &[u8], w: usize, h: usize, anns: &[Ann]) -> Self {
+        // Rect uses f32 coordinates: do not round integer source indices on
+        // unusually wide synthetic images.
+        if w.max(h) > 1 << 24 {
+            return Self::new(ctx, rgba, w, h);
+        }
+        let mut regions = Vec::with_capacity(anns.len());
+        for ann in anns {
+            let pad = match ann {
+                Ann::Pen { width, .. }
+                | Ann::Marker { width, .. }
+                | Ann::Line { width, .. }
+                | Ann::Rect { width, .. }
+                | Ann::Circle { width, .. } => i64::from(*width) / 2 + 2,
+                // Include both arrowhead segments as well as the shaft.
+                Ann::Arrow { width, .. } => 12 + 4 * i64::from(*width),
+                Ann::Blur { .. } | Ann::Pixelate { .. } | Ann::Badge { .. } => 0,
+                // Font ink can extend outside the layout/hit-test box.
+                Ann::Text { .. } => return Self::new(ctx, rgba, w, h),
+            };
+            let ((x0, y0), (x1, y1)) = editor::bounds(ann);
+            let left = (i64::from(x0) - pad).max(0);
+            let top = (i64::from(y0) - pad).max(0);
+            let right = (i64::from(x1) + pad + 1).min(w as i64);
+            let bottom = (i64::from(y1) + pad + 1).min(h as i64);
+            if left < right && top < bottom {
+                regions.push(Rect::from_min_max(
+                    pos2(left as f32, top as f32),
+                    pos2(right as f32, bottom as f32),
+                ));
+            }
+        }
+        Self::build(ctx, rgba, w, h, Some(&regions))
+    }
+
+    fn build(ctx: &Context, rgba: &[u8], w: usize, h: usize, regions: Option<&[Rect]>) -> Self {
         let mut tiles = Vec::new();
-        let size = ctx.input(|i| i.max_texture_side).clamp(1, 1024);
+        // Separated small marks should not force a full 1024² upload between
+        // them. Retain large tiles for the background and dense edits.
+        let small = regions.is_some_and(|rs| {
+            rs.len() > 1 && rs.len() <= 64 && rs.iter().all(|r| r.area() <= 256. * 256.)
+        });
+        let size = ctx
+            .input(|i| i.max_texture_side)
+            .clamp(1, if small { 256 } else { 1024 });
         for y in (0..h).step_by(size) {
             for x in (0..w).step_by(size) {
                 let tw = (w - x).min(size);
                 let th = (h - y).min(size);
+                let tile =
+                    Rect::from_min_size(pos2(x as f32, y as f32), vec2(tw as f32, th as f32));
+                let (x, y, tw, th) = if let Some(regions) = regions {
+                    let Some(ink) = regions
+                        .iter()
+                        .map(|r| r.intersect(tile))
+                        .filter(|r| r.is_positive())
+                        .reduce(Rect::union)
+                    else {
+                        continue;
+                    };
+                    (
+                        ink.left() as usize,
+                        ink.top() as usize,
+                        ink.width() as usize,
+                        ink.height() as usize,
+                    )
+                } else {
+                    (x, y, tw, th)
+                };
                 let mut pixels = Vec::with_capacity(tw * th);
                 for row in y..y + th {
                     let a = (row * w + x) * 4;
@@ -602,7 +671,14 @@ impl App {
                 .unwrap_or_default();
             let pixels =
                 editor::rasterize_owned(self.cap.crop_into(m, buf), m.width, m.height, &self.anns);
-            let tiles = Tiles::new(ctx, &pixels, m.width as usize, m.height as usize);
+            let (w, h) = (m.width as usize, m.height as usize);
+            let origin = self.sel.unwrap().min.to_vec2() * self.scale;
+            // Avoid a background sampling seam at fractional pixel offsets.
+            let tiles = if (origin - origin.round()).abs().max_elem() < 0.001 {
+                Tiles::preview(ctx, &pixels, w, h, &self.anns)
+            } else {
+                Tiles::new(ctx, &pixels, w, h)
+            };
             self.image = Some(FrameImage {
                 area: m,
                 pixels,
@@ -3026,6 +3102,100 @@ mod tests {
                 _ => panic!("expected a freehand stroke"),
             }
         }
+    }
+
+    #[test]
+    fn sparse_preview_reconstructs_raster_across_tile_seams() {
+        let ctx = Context::default();
+        let (w, h) = (1080usize, 1090usize);
+        let base: Vec<u8> = (0..w * h)
+            .flat_map(|i| [i as u8, (i / 37) as u8, (i / 11) as u8, 255])
+            .collect();
+        let color = [220, 30, 40, 255];
+        let a = (1012, 1019);
+        let b = (1040, 1036);
+        let width = 7;
+        let shapes = [
+            Ann::Rect { a, b, width, color },
+            Ann::Line { a, b, width, color },
+            Ann::Arrow {
+                a: b,
+                b: a,
+                width,
+                color,
+            },
+            Ann::Circle { a, b, width, color },
+            Ann::Pen {
+                pts: vec![a, b],
+                width,
+                color,
+            },
+            Ann::Marker {
+                pts: vec![a, b, a],
+                width,
+                color,
+            },
+            Ann::Badge {
+                pos: a,
+                number: 105,
+                color,
+            },
+            Ann::Blur { a, b, level: 1 },
+            Ann::Pixelate { a, b, level: 2 },
+            Ann::Rect {
+                a: (-20, -3),
+                b: (11, 12),
+                color,
+                width,
+            },
+            Ann::Rect {
+                a: (i32::MIN, 9),
+                b: (-40, 50),
+                color,
+                width,
+            },
+        ];
+        for anns in shapes
+            .iter()
+            .map(std::slice::from_ref)
+            .chain([shapes.as_slice()])
+        {
+            let pixels = editor::rasterize(&base, w as u32, h as u32, anns);
+            let preview = Tiles::preview(&ctx, &pixels, w, h, anns);
+            let delta = ctx.tex_manager().write().take_delta();
+            let mut canvas = base.clone();
+            let mut bytes = 0;
+            for (tex, rect) in &preview.0 {
+                let update = &delta.set.iter().find(|(id, _)| *id == tex.id()).unwrap().1;
+                let egui::ImageData::Color(img) = &update.image else {
+                    panic!("expected colour image")
+                };
+                let [tw, th] = img.size;
+                bytes += tw * th * 4;
+                for (i, pixel) in img.pixels.iter().enumerate() {
+                    let j =
+                        4 * ((rect.top() as usize + i / tw) * w + rect.left() as usize + i % tw);
+                    canvas[j..j + 4].copy_from_slice(&pixel.to_array());
+                }
+            }
+            assert!(bytes < base.len() / 10);
+            assert!(canvas == pixels, "missing pixels for {anns:?}");
+        }
+        let text = Ann::Text {
+            pos: (50, 60),
+            text: "Яg".into(),
+            color,
+            size: 18,
+        };
+        let tiles = Tiles::preview(&ctx, &base, w, h, &[text]);
+        assert_eq!(
+            tiles
+                .0
+                .iter()
+                .map(|(_, r)| r.area() as usize)
+                .sum::<usize>(),
+            w * h
+        );
     }
 
     fn stage() -> (Context, App) {
